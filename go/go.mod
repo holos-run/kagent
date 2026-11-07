@@ -512,4 +512,4 @@ tool (
 	sigs.k8s.io/controller-tools/cmd/controller-gen
 )
 
-replace go.ate.dev/substrate => github.com/kagent-dev/substrate v1.0.0
+replace go.ate.dev/substrate => github.com/holos-run/substrate v0.6.1-0.20261105224544-94e0a26ac901

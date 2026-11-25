@@ -500,7 +500,7 @@ tool (
 	sigs.k8s.io/controller-tools/cmd/controller-gen
 )
 
-replace go.ate.dev/substrate => github.com/kagent-dev/substrate v1.1.0
+replace go.ate.dev/substrate => github.com/holos-run/substrate v0.6.1-0.20261217052612-b3b3685255cd
 
 // No controller-runtime release supports Kubernetes 1.38 yet. Drop once one does.
 replace sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.1-0.20261119155835-be0153ca8953

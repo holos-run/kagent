@@ -21,9 +21,9 @@ func TestCheckConfigAllowsUnsignedPush(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "database-url"), []byte("postgres://localhost/kagent"), 0o600))
 	const database = "database: {owner: {urlFile: database-url, role: kagent_owner}, readWrite: {urlFile: database-url, role: kagent_readwrite}}\n"
 	require.NoError(t, os.WriteFile(path, []byte(database), 0o600))
-	require.NoError(t, run(path, true, ""))
+	require.NoError(t, run(path, true, "", accessFlags{}))
 	require.NoError(t, os.WriteFile(path, []byte(database+"push: {signingPrivateKeyFile: missing.pem}\n"), 0o600))
-	require.ErrorContains(t, run(path, true, ""), filepath.Join(dir, "missing.pem"))
+	require.ErrorContains(t, run(path, true, "", accessFlags{}), filepath.Join(dir, "missing.pem"))
 }
 
 func TestCheckConfigSkipsOwnerFileWhenSkippingMigrations(t *testing.T) {
@@ -32,9 +32,48 @@ func TestCheckConfigSkipsOwnerFileWhenSkippingMigrations(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "readwrite-url"), []byte("postgres://localhost/kagent"), 0o600))
 	const database = "database: {owner: {urlFile: missing-owner-url, role: kagent_owner}, readWrite: {urlFile: readwrite-url, role: kagent_readwrite}"
 	require.NoError(t, os.WriteFile(path, []byte(database+", skipMigrations: true}\n"), 0o600))
-	require.NoError(t, run(path, true, ""))
+	require.NoError(t, run(path, true, "", accessFlags{}))
 	require.NoError(t, os.WriteFile(path, []byte(database+"}\n"), 0o600))
-	require.ErrorContains(t, run(path, true, ""), "missing-owner-url")
+	require.ErrorContains(t, run(path, true, "", accessFlags{}), "missing-owner-url")
+}
+
+func TestCheckConfigReadsAuthorizationPolicy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "controller.yaml")
+	policy := filepath.Join(dir, "authorization.yaml")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "database-url"), []byte("postgres://localhost/kagent"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("database: {owner: {urlFile: database-url, role: kagent_owner}, readWrite: {urlFile: database-url, role: kagent_readwrite}}\n"), 0o600))
+	require.NoError(t, os.WriteFile(policy, []byte("namespaces: {team-a: [/projects/team-a/roles/owner]}\n"), 0o600))
+	require.NoError(t, run(path, true, "", accessFlags{policy: policy}))
+	require.NoError(t, os.WriteFile(policy, []byte("namespace: {}\n"), 0o600))
+	require.ErrorContains(t, run(path, true, "", accessFlags{policy: policy}), policy)
+}
+
+func TestAccessFlagsValidate(t *testing.T) {
+	scenarios := []struct {
+		name  string
+		mode  string
+		flags accessFlags
+		valid bool
+	}{
+		{name: "Given no flags, when validated in trusted-proxy mode, assert that they are accepted", mode: "trusted-proxy", valid: true},
+		{name: "Given a policy without an issuer, when validated in trusted-proxy mode, assert that they are refused", mode: "trusted-proxy", flags: accessFlags{policy: "p.yaml"}},
+		{name: "Given a policy and an issuer, when validated in trusted-proxy mode, assert that they are accepted", mode: "trusted-proxy", flags: accessFlags{policy: "p.yaml", oidcIssuer: "https://id.example.com", oidcAudience: "kagent"}, valid: true},
+		{name: "Given an issuer without an audience, when validated in trusted-proxy mode, assert that they are refused", mode: "trusted-proxy", flags: accessFlags{oidcIssuer: "https://id.example.com"}},
+		{name: "Given an issuer, when validated in insecure mode, assert that they are refused", mode: "insecure", flags: accessFlags{oidcIssuer: "https://id.example.com", oidcAudience: "kagent"}},
+		{name: "Given a CA file without an issuer, when validated in trusted-proxy mode, assert that they are refused", mode: "trusted-proxy", flags: accessFlags{oidcCAFile: "ca.pem"}},
+		{name: "Given a policy, when validated in insecure mode, assert that they are accepted", mode: "insecure", flags: accessFlags{policy: "p.yaml"}, valid: true},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			err := scenario.flags.validate(scenario.mode)
+			if scenario.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
 }
 
 func TestControllerAuthenticator(t *testing.T) {

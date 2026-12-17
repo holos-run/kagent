@@ -844,3 +844,55 @@ func TestServiceCanonicalizesSessionAndShareIdentities(t *testing.T) {
 		}
 	}
 }
+
+// namespaceAuthorizer denies every resource in one namespace.
+type namespaceAuthorizer struct{ denied string }
+
+func (a namespaceAuthorizer) Check(_ context.Context, _ auth.Principal, _ auth.Verb, resource auth.Resource) error {
+	if resource.Namespace == a.denied {
+		return errors.New("denied")
+	}
+	return nil
+}
+
+func TestStoredSessionsFollowTheirAgentNamespace(t *testing.T) {
+	sessionIn := func(namespace string) *apiv1.Session {
+		return &apiv1.Session{
+			Id: uuid.NewString(), Creator: "alice", State: apiv1.RuntimeState_RUNTIME_STATE_READY,
+			Agent: &apiv1.AgentProvenance{Ref: &apiv1.ResourceReference{Namespace: namespace, Name: "assistant"}},
+		}
+	}
+
+	t.Run("Given a caller denied team-b, when it gets its own Session with a team-b Agent, assert that it is denied", func(t *testing.T) {
+		stored := sessionIn("team-b")
+		service := NewService(&serviceTestStore{getResult: stored}, namespaceAuthorizer{denied: "team-b"}, serviceTestWorkflow{})
+
+		_, err := service.Get(serviceTestContext("alice"), stored.Id)
+		if !serviceerrors.IsCode(err, serviceerrors.CodePermissionDenied) {
+			t.Fatalf("Get() error = %v, want PermissionDenied", err)
+		}
+	})
+
+	t.Run("Given a caller denied team-b, when it gets its own Session with a team-a Agent, assert that it is returned", func(t *testing.T) {
+		stored := sessionIn("team-a")
+		service := NewService(&serviceTestStore{getResult: stored}, namespaceAuthorizer{denied: "team-b"}, serviceTestWorkflow{})
+
+		got, err := service.Get(serviceTestContext("alice"), stored.Id)
+		if err != nil || got.Id != stored.Id {
+			t.Fatalf("Get() = %v, %v, want the stored Session", got, err)
+		}
+	})
+
+	t.Run("Given Sessions with team-a and team-b Agents, when a caller denied team-b lists them, assert that only team-a's is returned", func(t *testing.T) {
+		allowed, denied := sessionIn("team-a"), sessionIn("team-b")
+		service := NewService(&serviceTestStore{sessions: []*apiv1.Session{allowed, denied}}, namespaceAuthorizer{denied: "team-b"}, serviceTestWorkflow{})
+
+		result, err := service.List(serviceTestContext("alice"), ListRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Sessions) != 1 || result.Sessions[0].Id != allowed.Id {
+			t.Fatalf("List() = %+v, want only the team-a Session", result.Sessions)
+		}
+	})
+}

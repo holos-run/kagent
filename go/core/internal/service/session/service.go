@@ -171,7 +171,23 @@ func (s *Service) getAuthorized(ctx context.Context, id string, verb auth.Verb) 
 	if err != nil {
 		return nil, serviceerrors.NewInternal("Failed to get Session", err)
 	}
+	if err := s.authorizeAgentNamespace(ctx, verb, session); err != nil {
+		return nil, err
+	}
 	return session, nil
+}
+
+// authorizeAgentNamespace checks a loaded Session again with its Agent's
+// namespace, so access to a conversation follows access to that namespace. A
+// share grants its one conversation whatever the recipient's namespaces.
+func (s *Service) authorizeAgentNamespace(ctx context.Context, verb auth.Verb, session *apiv1.Session) error {
+	if _, shared := auth.ShareContextFrom(ctx); shared {
+		return nil
+	}
+	_, err := s.authorizeResource(ctx, verb, auth.Resource{
+		Type: "Session", Namespace: session.GetAgent().GetRef().GetNamespace(), Name: session.GetId(),
+	})
+	return err
 }
 
 // Rename sets the conversation's display name. Unlike every other read on this
@@ -244,7 +260,11 @@ func (s *Service) List(ctx context.Context, request ListRequest) (ListResult, er
 			query.AfterID = session.Id
 			// Authorize before pagination. A denied Session must not consume a
 			// result slot or become the cursor exposed to the caller.
-			if _, err := s.authorize(ctx, auth.VerbGet, session.Id); err != nil {
+			_, err := s.authorize(ctx, auth.VerbGet, session.Id)
+			if err == nil {
+				err = s.authorizeAgentNamespace(ctx, auth.VerbGet, session)
+			}
+			if err != nil {
 				if serviceerrors.IsCode(err, serviceerrors.CodePermissionDenied) {
 					continue
 				}

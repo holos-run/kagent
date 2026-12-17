@@ -13,6 +13,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/kagent-dev/kagent/go/api/authorization"
+	"github.com/kagent-dev/kagent/go/core/internal/service/authscope"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
 	"github.com/kagent-dev/kagent/go/core/internal/version"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
@@ -37,6 +39,9 @@ type Service struct {
 	authorizer         auth.CollectionAuthorizer
 	ateClient          ATEClient
 }
+
+// namespaceResource names Namespaces in collection scopes.
+const namespaceResource = "Namespace"
 
 type Namespace struct {
 	Name   string
@@ -81,6 +86,26 @@ func (s *Service) ListNamespaces(ctx context.Context) ([]Namespace, error) {
 	if err := s.authorize(ctx, auth.VerbGet, auth.Resource{Type: "SystemNamespaces"}); err != nil {
 		return nil, err
 	}
+	namespaces, err := s.listNamespaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scope, err := authscope.CollectionScope(ctx, s.authorizer, namespaceResource)
+	if err != nil {
+		return nil, err
+	}
+	matcher, err := authscope.CompileScope(scope, authorization.AttributeNamespace)
+	if err != nil {
+		return nil, serviceerrors.NewInternal("Failed to apply the "+namespaceResource+" authorization scope", err)
+	}
+	// A namespace is located in itself, so a scope that grants objects in a
+	// namespace also shows the namespace.
+	return slices.DeleteFunc(namespaces, func(namespace Namespace) bool {
+		return !matcher.Matches(namespace.Name, namespace.Name)
+	}), nil
+}
+
+func (s *Service) listNamespaces(ctx context.Context) ([]Namespace, error) {
 	if len(s.observedNamespaces) == 0 {
 		namespaceList := &corev1.NamespaceList{}
 		if err := s.kubeClient.List(ctx, namespaceList); err != nil {

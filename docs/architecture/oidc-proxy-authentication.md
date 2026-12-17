@@ -11,8 +11,11 @@ The shipped [controller entrypoint](../../go/core/cmd/controller/main.go) reads
 `server.auth.mode` and `server.auth.userIdClaim` from the config file and supplies the authenticator
 through [app.Options](../../go/core/pkg/app/app.go). Unsupported modes fail
 startup. The default remains `insecure`; enabling oauth2-proxy alone does not
-change it. Authorization still defaults to `NoopAuthorizer`; library consumers
-can supply their own authentication and authorization through `app.Options`.
+change it. Authorization still defaults to `NoopAuthorizer`; the shipped
+controller can grant namespaces to groups instead, as
+[group namespace authorization](group-namespace-authorization.md) describes.
+Library consumers can supply their own authentication and authorization through
+`app.Options`.
 
 ## Browser session flow
 
@@ -90,7 +93,10 @@ implementation parses bearer JWT claims without verifying signatures. It rejects
 malformed or expired `exp` claims when present, including before forwarding the
 credential. It assumes an upstream boundary already validated the signature,
 issuer, audience, and other required claims.
-The shipped controller selects it in `trusted-proxy` mode.
+The shipped controller selects it in `trusted-proxy` mode. With `--oidc-issuer`
+it also verifies the token's signature, issuer, audience, and expiry against the
+issuer's published keys; a group authorization policy requires this, as
+[group namespace authorization](group-namespace-authorization.md) describes.
 
 For a direct user request, identity comes from the configured user-ID claim,
 defaulting to `sub`. A missing custom claim falls back to `sub`; a missing user

@@ -40,6 +40,21 @@ func (systemDenyAuthorizer) Check(context.Context, pkgAuth.Principal, pkgAuth.Ve
 	return errors.New("denied")
 }
 
+// namespaceScopeAuthorizer permits every check and scopes Namespace listings.
+type namespaceScopeAuthorizer struct {
+	pkgAuth.NoopAuthorizer
+	namespaces []string
+}
+
+func (a namespaceScopeAuthorizer) Scope(_ context.Context, _ pkgAuth.Principal, _ pkgAuth.Verb, resourceType string) (apiauthorization.AuthorizationScope, error) {
+	if resourceType != "Namespace" {
+		return apiauthorization.AuthorizationScope{Kind: apiauthorization.ScopeNone}, nil
+	}
+	return apiauthorization.AuthorizationScope{Kind: apiauthorization.ScopeAnyOf, AnyOf: []apiauthorization.ScopeClause{{All: []apiauthorization.ScopePredicate{{
+		Attribute: apiauthorization.AttributeNamespace, Operator: apiauthorization.ScopeIn, Values: a.namespaces,
+	}}}}}, nil
+}
+
 type fakeATEClient struct {
 	templates     []*ateapipb.ActorTemplate
 	templateReads int
@@ -220,6 +235,18 @@ func TestListNamespaces(t *testing.T) {
 		result, err := service.ListNamespaces(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, []system.Namespace{{Name: "team-a"}, {Name: "team-b"}}, result)
+	})
+	t.Run("Given watched namespaces, when a caller scoped to one lists them, assert that only that namespace is returned", func(t *testing.T) {
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}},
+		).Build()
+		authorizer := namespaceScopeAuthorizer{namespaces: []string{"team-b"}}
+		service := system.NewService(kubeClient, []string{"team-a", "team-b"}, authorizer, nil)
+
+		result, err := service.ListNamespaces(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, []system.Namespace{{Name: "team-b"}}, result)
 	})
 	t.Run("denied before inventory reads", func(t *testing.T) {
 		authorizer := &summaryAuthorizer{denyType: "SystemNamespaces"}

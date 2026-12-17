@@ -498,3 +498,101 @@ tests:
             name: http
             containerPort: 8083
             protocol: TCP
+
+  - it: leaves authorization to the default without an authorization ConfigMap
+    template: controller-deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --authorization-config=/etc/kagent/authorization/authorization.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: controller-authorization
+            mountPath: /etc/kagent/authorization
+            readOnly: true
+
+  - it: mounts the authorization ConfigMap and passes its policy file
+    template: controller-deployment.yaml
+    set:
+      controller.authorization.configMap: kagent-authorization
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --authorization-config=/etc/kagent/authorization/authorization.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: controller-authorization
+            mountPath: /etc/kagent/authorization
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: controller-authorization
+            configMap:
+              name: kagent-authorization
+              items:
+                - key: authorization.yaml
+                  path: authorization.yaml
+
+  - it: verifies forwarded tokens against the OIDC issuer
+    template: controller-deployment.yaml
+    set:
+      config.server.auth.mode: trusted-proxy
+      controller.authorization.configMap: kagent-authorization
+      controller.authorization.oidc.issuer: https://id.example.com/realms/agents
+      controller.authorization.oidc.audiences: [kagent, kagent-cli]
+      controller.authorization.oidc.caConfigMap: private-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --oidc-issuer=https://id.example.com/realms/agents
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --oidc-audience=kagent,kagent-cli
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --oidc-ca-file=/etc/kagent/oidc-ca/ca.crt
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: controller-oidc-ca
+            configMap:
+              name: private-ca
+              items:
+                - key: ca.crt
+                  path: ca.crt
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: controller-oidc-ca
+            mountPath: /etc/kagent/oidc-ca
+            readOnly: true
+
+  - it: refuses a policy in trusted-proxy mode without an OIDC issuer
+    template: controller-deployment.yaml
+    set:
+      config.server.auth.mode: trusted-proxy
+      controller.authorization.configMap: kagent-authorization
+    asserts:
+      - failedTemplate:
+          errorMessage: controller.authorization.oidc.issuer is required with controller.authorization.configMap in trusted-proxy mode
+
+  - it: refuses an OIDC issuer without audiences
+    template: controller-deployment.yaml
+    set:
+      config.server.auth.mode: trusted-proxy
+      controller.authorization.oidc.issuer: https://id.example.com/realms/agents
+    asserts:
+      - failedTemplate:
+          errorMessage: controller.authorization.oidc.audiences is required with controller.authorization.oidc.issuer
+
+  - it: renders without an authorization block in values
+    template: controller-deployment.yaml
+    set:
+      controller.authorization: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --authorization-config=/etc/kagent/authorization/authorization.yaml

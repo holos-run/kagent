@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -380,7 +381,12 @@ func TestExistingConversationDoesNotRequireCurrentAgentGrant(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if len(policy.resources) != 1 || policy.resources[0] != (auth.Resource{Type: "Session", Name: id}) {
+			// A loaded Session is checked again with its Agent's namespace, never the Agent itself.
+			want := []auth.Resource{{Type: "Session", Name: id}}
+			if !denySession {
+				want = append(want, auth.Resource{Type: "Session", Namespace: agent.Namespace, Name: id})
+			}
+			if !slices.Equal(policy.resources, want) {
 				t.Fatalf("unexpected authorization: %+v", policy.resources)
 			}
 		})

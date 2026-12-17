@@ -674,7 +674,12 @@ func TestSendRecoveryAnswersTheSend(t *testing.T) {
 			} else {
 				require.ErrorIs(t, err, test.want)
 			}
-			require.Equal(t, []auth.Verb{auth.VerbUpdate}, authorizer.checked, "recovery is authorized as RevertSession")
+			// A granted Session is checked again with its Agent's namespace, as update.
+			want := []auth.Verb{auth.VerbUpdate}
+			if test.authErr == nil {
+				want = append(want, auth.VerbUpdate)
+			}
+			require.Equal(t, want, authorizer.checked, "recovery is authorized as RevertSession")
 		})
 	}
 }

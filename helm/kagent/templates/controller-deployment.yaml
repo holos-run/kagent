@@ -7,6 +7,18 @@
 {{- if and (not $skipMigrations) (not (get $ownerSecretRef "name")) -}}
 {{- fail "database.postgres.ownerConnectionStringSecretRef.name is required unless config.database.skipMigrations is true" -}}
 {{- end -}}
+{{- $authorization := .Values.controller.authorization | default dict -}}
+{{- $policyConfigMap := get $authorization "configMap" -}}
+{{- $oidcIssuer := dig "oidc" "issuer" "" $authorization -}}
+{{- $oidcAudiences := dig "oidc" "audiences" list $authorization -}}
+{{- $oidcCAConfigMap := dig "oidc" "caConfigMap" "" $authorization -}}
+{{- $oidcCAKey := dig "oidc" "caKey" "ca.crt" $authorization -}}
+{{- if and $policyConfigMap (eq (dig "server" "auth" "mode" "insecure" (.Values.config | default dict)) "trusted-proxy") (not $oidcIssuer) -}}
+{{- fail "controller.authorization.oidc.issuer is required with controller.authorization.configMap in trusted-proxy mode" -}}
+{{- end -}}
+{{- if and $oidcIssuer (not $oidcAudiences) -}}
+{{- fail "controller.authorization.oidc.audiences is required with controller.authorization.oidc.issuer" -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -78,6 +90,22 @@ spec:
               - key: private-key.pem
                 path: push-previous-private-key.pem
           {{- end }}
+      {{- with $policyConfigMap }}
+      - name: controller-authorization
+        configMap:
+          name: {{ . }}
+          items:
+          - key: authorization.yaml
+            path: authorization.yaml
+      {{- end }}
+      {{- with $oidcCAConfigMap }}
+      - name: controller-oidc-ca
+        configMap:
+          name: {{ . }}
+          items:
+          - key: {{ $oidcCAKey }}
+            path: ca.crt
+      {{- end }}
       {{- if .Values.database.postgres.clientCertificate.enabled }}
       - name: postgres-client-certificate
         projected:
@@ -152,7 +180,18 @@ spec:
         - name: controller
           image: {{ include "kagent.controllerImage" . | quote }}
           imagePullPolicy: {{ include "kagent.imagePullPolicy" (dict "root" . "local" .Values.controller.image.pullPolicy) }}
-          args: ["--config=/etc/kagent/controller.yaml"]
+          args:
+            - --config=/etc/kagent/controller.yaml
+            {{- if $policyConfigMap }}
+            - --authorization-config=/etc/kagent/authorization/authorization.yaml
+            {{- end }}
+            {{- with $oidcIssuer }}
+            - --oidc-issuer={{ . }}
+            - --oidc-audience={{ join "," $oidcAudiences }}
+            {{- end }}
+            {{- if $oidcCAConfigMap }}
+            - --oidc-ca-file=/etc/kagent/oidc-ca/ca.crt
+            {{- end }}
           env:
             # Private pod identity defaults; explicit OTEL resource attributes win.
             - name: K8S_POD_NAME
@@ -221,6 +260,16 @@ spec:
             - name: controller-secrets
               mountPath: /etc/kagent/secrets
               readOnly: true
+            {{- if $policyConfigMap }}
+            - name: controller-authorization
+              mountPath: /etc/kagent/authorization
+              readOnly: true
+            {{- end }}
+            {{- if $oidcCAConfigMap }}
+            - name: controller-oidc-ca
+              mountPath: /etc/kagent/oidc-ca
+              readOnly: true
+            {{- end }}
             {{- if .Values.database.postgres.clientCertificate.enabled }}
             - name: postgres-client-certificate
               mountPath: /run/postgres.podcert.ate.dev

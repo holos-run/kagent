@@ -111,6 +111,7 @@ cleanup. Session lifecycle workers independently suspend idle Actors.
 - [A2A push notifications](a2a-push-notifications.md)
 - [A2A metadata](a2a-metadata.md)
 - [OIDC proxy authentication](oidc-proxy-authentication.md)
+- [Group namespace authorization](group-namespace-authorization.md)
 - [Persistence, checkpoints, and forks](persistence-checkpoints-and-forks.md)
 - [MCP](mcp.md)
 - [A2A agent tools](a2a-subagents.md)

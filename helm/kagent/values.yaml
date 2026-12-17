@@ -237,6 +237,26 @@ controller:
       # Optional operator-managed Secret with an unencrypted PKCS#8 Ed25519 key
       # in private-key.pem. Empty disables push JWT signing.
       secretName: ""
+  authorization:
+    # -- Optional operator-managed ConfigMap, in the release namespace, whose
+    # `authorization.yaml` key grants namespaces to the groups in the caller's
+    # credential. The controller reads it again when it changes. Empty permits
+    # every authenticated caller every action. In trusted-proxy mode it requires
+    # `oidc.issuer`.
+    configMap: ""
+    # Verify the bearer token oauth2-proxy forwards against its issuer, so that
+    # a caller that reaches the controller directly cannot claim groups.
+    oidc:
+      # -- HTTPS issuer URL; it must match the token's `iss` claim. Empty trusts the proxy.
+      issuer: ""
+      # -- Audiences a token may carry; oauth2-proxy forwards the ID token, whose
+      # audience is its client ID.
+      audiences: []
+      # -- Optional ConfigMap holding a PEM bundle, added to the system roots,
+      # to reach an issuer with a private CA.
+      caConfigMap: ""
+      # -- Key of the PEM bundle in `caConfigMap`.
+      caKey: ca.crt
   # -- ServiceAccount settings for the controller pod
   serviceAccount:
     # -- Create the controller ServiceAccount. Set to false to use one managed outside the chart.

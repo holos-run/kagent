@@ -345,7 +345,8 @@ func TestControllerDispatchUsesBoundedInProcessAuthority(t *testing.T) {
 	controller := NewController(store, nil, gateway, time.Millisecond)
 	require.NoError(t, controller.Start(ctx))
 	require.True(t, store.reserved)
-	require.Equal(t, []auth.Verb{auth.VerbGet, auth.VerbCreate}, policy.calls)
+	// Each loaded Session is checked by name, then again with its Agent's namespace.
+	require.Equal(t, []auth.Verb{auth.VerbGet, auth.VerbGet, auth.VerbCreate, auth.VerbCreate}, policy.calls)
 	// Human principals cannot acquire internal authority by copying the creator ID.
 	forged := auth.AuthSessionTo(t.Context(), controllerHumanSession{})
 	_, err := sessions.Get(forged, id)

@@ -16,6 +16,7 @@ var ErrUnauthenticated = errors.New("unauthenticated: missing or invalid Authori
 
 type ProxyAuthenticator struct {
 	userIDClaim string
+	verifier    *OIDCVerifier
 }
 
 func NewProxyAuthenticator(userIDClaim string) *ProxyAuthenticator {
@@ -23,6 +24,15 @@ func NewProxyAuthenticator(userIDClaim string) *ProxyAuthenticator {
 		userIDClaim = "sub"
 	}
 	return &ProxyAuthenticator{userIDClaim: userIDClaim}
+}
+
+// NewVerifiedProxyAuthenticator is a ProxyAuthenticator that also verifies the
+// forwarded token with verifier, so that a caller who bypasses the proxy cannot
+// assert claims, such as groups, that an authorizer relies on.
+func NewVerifiedProxyAuthenticator(userIDClaim string, verifier *OIDCVerifier) *ProxyAuthenticator {
+	authenticator := NewProxyAuthenticator(userIDClaim)
+	authenticator.verifier = verifier
+	return authenticator
 }
 
 func (a *ProxyAuthenticator) Authenticate(ctx context.Context, reqHeaders http.Header, query url.Values) (auth.Session, error) {
@@ -36,9 +46,16 @@ func (a *ProxyAuthenticator) Authenticate(ctx context.Context, reqHeaders http.H
 		return nil, ErrUnauthenticated
 	}
 
-	// The configured trusted proxy must verify this credential before forwarding it.
-	// Kubernetes credentials are independently verified by ServiceAccountProvider.
-	rawClaims, err := parseJWTPayload(tokenString)
+	// Without a verifier, the configured trusted proxy must verify this credential
+	// before forwarding it. Kubernetes credentials are independently verified by
+	// ServiceAccountProvider.
+	var rawClaims map[string]any
+	var err error
+	if a.verifier != nil {
+		rawClaims, err = a.verifier.Verify(ctx, tokenString)
+	} else {
+		rawClaims, err = parseJWTPayload(tokenString)
+	}
 	if err != nil {
 		return nil, ErrUnauthenticated
 	}

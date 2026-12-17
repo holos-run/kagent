@@ -406,6 +406,12 @@ through `controller.env`/`envFrom` for this controller process only.
 See [process configuration](../docs/architecture/process-configuration.md) for examples,
 validation commands, defaults, and runtime configuration.
 
+`controller.authorization.configMap` names a ConfigMap whose `authorization.yaml`
+key grants namespaces to groups. In `trusted-proxy` mode it requires
+`controller.authorization.oidc.issuer` and `audiences`, so the controller verifies
+the tokens whose groups it trusts. See
+[group namespace authorization](../docs/architecture/group-namespace-authorization.md).
+
 ## Upgrading
 
 When upgrading, make sure to upgrade both charts:

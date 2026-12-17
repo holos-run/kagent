@@ -23,10 +23,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 	authimpl "github.com/kagent-dev/kagent/go/core/internal/httpserver/auth"
+	"github.com/kagent-dev/kagent/go/core/internal/namespaceauth"
 	"github.com/kagent-dev/kagent/go/core/pkg/app"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
 	"github.com/kagent-dev/kagent/go/core/pkg/config"
@@ -36,14 +39,55 @@ func main() {
 	path := flag.String("config", "/etc/kagent/controller.yaml", "Controller configuration file")
 	check := flag.Bool("check-config", false, "Validate configuration and referenced files, then exit")
 	level := flag.String("log-level", "", "Override the configured logging level")
+	var access accessFlags
+	flag.StringVar(&access.policy, "authorization-config", "", "Authorization policy file that grants namespaces to groups; empty permits every action")
+	flag.StringVar(&access.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose signature trusted-proxy bearer tokens must carry; empty trusts the proxy")
+	flag.StringVar(&access.oidcCAFile, "oidc-ca-file", "", "PEM bundle added to the system roots to reach the OIDC issuer")
+	flag.StringVar(&access.oidcAudience, "oidc-audience", "", "Comma-separated audiences, such as the proxy's client ID, that a verified token may carry")
 	flag.Parse()
-	if err := run(*path, *check, *level); err != nil {
+	if err := run(*path, *check, *level, access); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(path string, check bool, level string) error {
+// authorizationReloadInterval bounds how often the authorization policy file is
+// checked for changes. A mounted ConfigMap takes longer than this to update.
+const authorizationReloadInterval = 10 * time.Second
+
+// accessFlags select how the controller verifies and authorizes callers.
+type accessFlags struct {
+	policy       string
+	oidcIssuer   string
+	oidcCAFile   string
+	oidcAudience string
+}
+
+// validate rejects combinations that would leave a policy relying on
+// unverified groups, or that configure verification nothing uses.
+func (f accessFlags) validate(mode string) error {
+	if f.oidcIssuer == "" && (f.oidcCAFile != "" || f.oidcAudience != "") {
+		return fmt.Errorf("--oidc-ca-file and --oidc-audience require --oidc-issuer")
+	}
+	if f.oidcIssuer != "" && mode != "trusted-proxy" {
+		return fmt.Errorf("--oidc-issuer requires server.auth.mode trusted-proxy, not %q", mode)
+	}
+	if f.oidcIssuer != "" && f.oidcAudience == "" {
+		return fmt.Errorf("--oidc-issuer requires --oidc-audience")
+	}
+	// The trusted-proxy authenticator otherwise accepts any well-formed JWT, so
+	// a caller that reaches the controller directly could claim any group.
+	if f.policy != "" && mode == "trusted-proxy" && f.oidcIssuer == "" {
+		return fmt.Errorf("--authorization-config in trusted-proxy mode requires --oidc-issuer")
+	}
+	return nil
+}
+
+func (f accessFlags) audiences() []string {
+	return strings.Split(f.oidcAudience, ",")
+}
+
+func run(path string, check bool, level string, access accessFlags) error {
 	cfg := &configv1.ControllerConfig{}
 	if err := config.Load(path, cfg); err != nil {
 		return err
@@ -71,6 +115,19 @@ func run(path string, check bool, level string) error {
 			return err
 		}
 	}
+	mode := cfg.GetServer().GetAuth().GetMode()
+	if err := access.validate(mode); err != nil {
+		return err
+	}
+	var authorizer auth.CollectionAuthorizer
+	var namespaces *namespaceauth.Authorizer
+	if access.policy != "" {
+		var err error
+		if namespaces, err = namespaceauth.NewAuthorizer(access.policy, authorizationReloadInterval); err != nil {
+			return err
+		}
+		authorizer = namespaces
+	}
 	if check {
 		return nil
 	}
@@ -79,13 +136,26 @@ func run(path string, check bool, level string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	authenticator, err := controllerAuthenticator(cfg.GetServer().GetAuth().GetMode(), cfg.GetServer().GetAuth().GetUserIdClaim())
+	if namespaces != nil && namespaces.Empty() {
+		slog.Default().WarnContext(ctx, "the authorization policy grants nothing, so every caller is denied", "path", access.policy)
+	}
+	if namespaces != nil && mode == "insecure" {
+		slog.Default().WarnContext(ctx, "insecure mode carries no groups, so the authorization policy denies every user caller")
+	}
+	authenticator, err := controllerAuthenticator(mode, cfg.GetServer().GetAuth().GetUserIdClaim())
 	if err != nil {
 		return err
 	}
+	if access.oidcIssuer != "" {
+		verifier, err := authimpl.NewOIDCVerifier(ctx, access.oidcIssuer, access.oidcCAFile, access.audiences())
+		if err != nil {
+			return err
+		}
+		authenticator = authimpl.NewVerifiedProxyAuthenticator(cfg.GetServer().GetAuth().GetUserIdClaim(), verifier)
+	}
 	// These downward-API inputs describe this pod, not runtime defaults.
 	podTelemetryDefaults(cfg, os.Getenv) //nolint:forbidigo // Private pod identity supplied by Helm.
-	if err := app.Run(ctx, cfg, app.Options{Authenticator: authenticator}); err != nil {
+	if err := app.Run(ctx, cfg, app.Options{Authenticator: authenticator, Authorizer: authorizer}); err != nil {
 		slog.Default().ErrorContext(ctx, "controller stopped", "error", err)
 		return err
 	}

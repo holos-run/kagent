@@ -96,6 +96,7 @@ func TestCompileAgentRejectsAsToolSubAgent(t *testing.T) {
 
 func TestAsToolSubAgentConflictsWithParentMCPTool(t *testing.T) {
 	harness := modeHarness("kagent")
+	harness.Annotations = map[string]string{translator.ToolListDeclaration: "true"}
 	root, reviewer, drafter := modeTemplates(v1alpha3.SubAgentModeAsTool, false)
 	root.Spec.Tools = append(root.Spec.Tools, v1alpha3.ToolBinding{MCP: &v1alpha3.MCPToolBinding{
 		Server: v1alpha3.MCPServerReference{Name: "search"}, Tools: []string{"reviewer"},

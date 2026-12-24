@@ -9,6 +9,10 @@
 {{- end -}}
 {{- $authorization := .Values.controller.authorization | default dict -}}
 {{- $policyConfigMap := get $authorization "configMap" -}}
+{{- $namespacesConfigMap := .Values.controller.namespacesConfigMap | default "" -}}
+{{- if and $namespacesConfigMap (not (include "kagent.watchNamespaces" .)) -}}
+{{- fail "controller.namespacesConfigMap requires a list of namespaces to watch, such as rbac.namespaces: a controller that watches every namespace has none to add" -}}
+{{- end -}}
 {{- $oidcIssuer := dig "oidc" "issuer" "" $authorization -}}
 {{- $oidcAudiences := dig "oidc" "audiences" list $authorization -}}
 {{- $oidcCAConfigMap := dig "oidc" "caConfigMap" "" $authorization -}}
@@ -98,6 +102,15 @@ spec:
           - key: authorization.yaml
             path: authorization.yaml
       {{- end }}
+      {{- with $namespacesConfigMap }}
+      - name: controller-namespaces
+        configMap:
+          name: {{ . }}
+          optional: true
+          items:
+          - key: namespaces.yaml
+            path: namespaces.yaml
+      {{- end }}
       {{- with $oidcCAConfigMap }}
       - name: controller-oidc-ca
         configMap:
@@ -185,6 +198,9 @@ spec:
             {{- if $policyConfigMap }}
             - --authorization-config=/etc/kagent/authorization/authorization.yaml
             {{- end }}
+            {{- if $namespacesConfigMap }}
+            - --namespaces-file=/etc/kagent/namespaces/namespaces.yaml
+            {{- end }}
             {{- with $oidcIssuer }}
             - --oidc-issuer={{ . }}
             - --oidc-audience={{ join "," $oidcAudiences }}
@@ -263,6 +279,11 @@ spec:
             {{- if $policyConfigMap }}
             - name: controller-authorization
               mountPath: /etc/kagent/authorization
+              readOnly: true
+            {{- end }}
+            {{- if $namespacesConfigMap }}
+            - name: controller-namespaces
+              mountPath: /etc/kagent/namespaces
               readOnly: true
             {{- end }}
             {{- if $oidcCAConfigMap }}

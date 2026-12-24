@@ -33,6 +33,18 @@ func NewRuntime(config *rest.Config, watchNamespaces []string, stop <-chan struc
 	return &Runtime{Client: client, Options: options, Collections: collections}, nil
 }
 
+// NewLiveRuntime creates the runtime of a list of namespaces that changes.
+func NewLiveRuntime(config *rest.Config, live *LiveNamespaces, stop <-chan struct{}, settings *configv1.RuntimeDefaultsConfig, images *configv1.HarnessImagesConfig) (*Runtime, error) {
+	client, err := apiclient.New(config)
+	if err != nil {
+		return nil, fmt.Errorf("create KRT Kubernetes client: %w", err)
+	}
+	live.newClient = func() (kube.Client, error) { return apiclient.New(config) }
+	live.missing = missingRights(client.Kube())
+	options := krt.NewOptionsBuilder(stop, "kagent", krt.GlobalDebugHandler)
+	return &Runtime{Client: client, Options: options, Collections: newLiveCollections(client, live, options, settings, images)}, nil
+}
+
 // Start starts every informer registered by the KRT collections and keeps
 // them alive until the application shuts down. The API uses installed CRDs
 // directly, so it does not start Istio's cluster-wide delayed-CRD watcher.
@@ -43,6 +55,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 			return nil
 		}
 		return fmt.Errorf("sync KRT Kubernetes client")
+	}
+	if live := r.Collections.live; live != nil {
+		live.run(ctx)
 	}
 	<-ctx.Done()
 	return nil

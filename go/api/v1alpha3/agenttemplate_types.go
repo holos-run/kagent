@@ -56,8 +56,8 @@ type MCPToolBinding struct {
 	// +required
 	Server MCPServerReference `json:"server"`
 	// Tools optionally limits which server tools are exposed. An omitted or empty
-	// list exposes every tool. Harnesses that cannot enforce a partial selection
-	// may expose the whole server and report a warning.
+	// list exposes every tool. An Agent with a list needs a Harness that
+	// declares that it keeps to one, with the annotation harnesses.holos.run/tool-list.
 	// +kubebuilder:validation:MaxItems=50
 	// +kubebuilder:validation:items:MinLength=1
 	// +listType=set

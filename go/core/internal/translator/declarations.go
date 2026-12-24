@@ -22,6 +22,11 @@ const HarnessDeclarationDomain = "harnesses.holos.run"
 // person before it runs a tool of a server bound with requireApproval.
 const ApprovalDeclaration = HarnessDeclarationDomain + "/approval"
 
+// ToolListDeclaration, set to "true", declares that the Harness gives an agent
+// only the tools that its binding of a server lists. One that does not gives it
+// the whole server.
+const ToolListDeclaration = HarnessDeclarationDomain + "/tool-list"
+
 // harnessDeclaration is something an Agent may need of its Harness, which the
 // Harness has to declare before the Agent compiles.
 type harnessDeclaration struct {
@@ -31,6 +36,8 @@ type harnessDeclaration struct {
 	needs func(*v1alpha3.AgentTemplateSpec) []string
 	// ability completes "Harness x does not declare that it ...".
 	ability string
+	// remedy says what the Agent's author can do.
+	remedy string
 }
 
 // harnessDeclarations holds every Harness type alike: a built-in type may run
@@ -39,6 +46,12 @@ var harnessDeclarations = []harnessDeclaration{{
 	annotation: ApprovalDeclaration,
 	needs:      approvalBindings,
 	ability:    "waits for a person before a tool runs",
+	remedy:     "name a Harness that declares it",
+}, {
+	annotation: ToolListDeclaration,
+	needs:      toolListBindings,
+	ability:    "keeps an agent to a list of tools",
+	remedy:     "name a Harness that declares it, or list no tools, which gives the Agent every tool of the server",
 }}
 
 // UndeclaredHarnessError reports an Agent that needs what its Harness does not
@@ -82,8 +95,8 @@ func (c *Compiler) checkDeclarations(key types.NamespacedName, harness *v1alpha3
 		}
 		slices.Sort(needs)
 		problems = append(problems, fmt.Sprintf(
-			"Harness %q does not declare that it %s (annotation %s), which the Agent needs for %s: name a Harness that declares it",
-			key.Name, declaration.ability, declaration.annotation, strings.Join(slices.Compact(needs), ", "),
+			"Harness %q does not declare that it %s (annotation %s), which the Agent needs for %s: %s",
+			key.Name, declaration.ability, declaration.annotation, strings.Join(slices.Compact(needs), ", "), declaration.remedy,
 		))
 	}
 	if len(problems) == 0 {
@@ -120,6 +133,20 @@ func approvalBindings(spec *v1alpha3.AgentTemplateSpec) []string {
 	for _, tool := range spec.Tools {
 		if tool.MCP != nil && tool.MCP.RequireApproval {
 			servers = append(servers, fmt.Sprintf("%s %q with requireApproval", ptr.Deref(tool.MCP.Server.Kind, "RemoteMCPServer"), tool.MCP.Server.Name))
+		}
+	}
+	return servers
+}
+
+// toolListBindings holds each list alike, one that names every tool of the
+// server and one of a server that kagent has not read yet too. Whether a list is
+// complete is the server's to change: a tool that it adds later would reach an
+// agent that does not list it.
+func toolListBindings(spec *v1alpha3.AgentTemplateSpec) []string {
+	var servers []string
+	for _, tool := range spec.Tools {
+		if tool.MCP != nil && len(tool.MCP.Tools) != 0 {
+			servers = append(servers, fmt.Sprintf("%s %q with a list of tools", ptr.Deref(tool.MCP.Server.Kind, "RemoteMCPServer"), tool.MCP.Server.Name))
 		}
 	}
 	return servers

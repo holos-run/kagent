@@ -71,6 +71,21 @@ func (c *Client) ForkSession(ctx context.Context, checkpointID, userID, requestI
 		if err != nil {
 			return fmt.Errorf("get checkpoint runtime revision: %w", err)
 		}
+		// An active Agent whose latest revision was withdrawn starts no new
+		// Session, from a checkpoint either (AgentDefinition.WithdrawLatest).
+		withdrawn, err := queryOne(ctx, tx, `
+			SELECT EXISTS (
+				SELECT 1 FROM agent_definition
+				WHERE namespace = $1 AND agent_uid = $2 AND retired_at IS NULL
+				    AND latest_successful_revision IS NULL
+			)
+		`, pgx.RowTo[bool], revision.Namespace, revision.AgentUID)
+		if err != nil {
+			return fmt.Errorf("check for a withdrawn revision: %w", err)
+		}
+		if withdrawn {
+			return fmt.Errorf("the Agent has no ready revision: %w", ErrFailedPrecondition)
+		}
 		sourceContextID, err := queryOne(ctx, tx, `
 			SELECT context_id FROM a2a_context WHERE id = $1
 		`, pgx.RowTo[uuid.UUID], checkpoint.SourceHistoryID)

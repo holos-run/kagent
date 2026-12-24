@@ -114,6 +114,12 @@ Disabling this built-in tool does not disable MCP tool approvals or questions
 from remote A2A agents, so it does not guarantee that every task can complete
 without human input.
 
+## Tool approval needs a Harness that declares it
+
+An Agent with `tools[].mcp.requireApproval` compiles only on a Harness that
+declares approval. See
+[What a Harness declares](configuration-and-compilation.md#what-a-harness-declares).
+
 ## Ownership
 
 | Component | Responsibility |

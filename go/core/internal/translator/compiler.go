@@ -122,6 +122,9 @@ func (c *Compiler) CompileAgent(ctx context.Context, agent *v1alpha3.Agent) (*Co
 	}
 	harnessKey := types.NamespacedName{Namespace: agent.Namespace, Name: agent.Spec.HarnessRef.Name}
 	foundHarness := krt.FetchOne(c.ctx, c.collections.Harnesses, krt.FilterObjectName(harnessKey))
+	if err := c.checkDeclarations(harnessKey, ptr.Deref(foundHarness, nil), template); err != nil {
+		return nil, err
+	}
 	if foundHarness == nil {
 		return nil, fmt.Errorf("resolve Harness %q: not found", harnessKey)
 	}

@@ -3,6 +3,8 @@ kind: Harness
 metadata:
   name: kagent
   namespace: kagent
+  annotations:
+    harnesses.holos.run/approval: "true"
 spec:
   kagent: {}
   workload:
@@ -18,6 +20,8 @@ kind: Harness
 metadata:
   name: codex-e2e
   namespace: kagent
+  annotations:
+    harnesses.holos.run/approval: "true"
 spec:
   codex: {}
   # TODO: Remove when Substrate denial handling permits native retries (#2663).
@@ -37,6 +41,8 @@ kind: Harness
 metadata:
   name: byo-e2e
   namespace: kagent
+  annotations:
+    harnesses.holos.run/approval: "true"
 spec:
   byo: {}
   workload:
@@ -53,6 +59,8 @@ kind: Harness
 metadata:
   name: byo-adk-e2e
   namespace: kagent
+  annotations:
+    harnesses.holos.run/approval: "true"
 spec:
   byo: {}
   workload:
@@ -69,6 +77,8 @@ kind: Harness
 metadata:
   name: claude-e2e
   namespace: kagent
+  annotations:
+    harnesses.holos.run/approval: "true"
 spec:
   claude: {}
   # TODO: Remove when Substrate denial handling permits native retries (#2663).

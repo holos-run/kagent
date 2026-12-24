@@ -43,6 +43,17 @@ tests:
       - equal:
           path: metadata.annotations["harnesses.holos.run/approval"]
           value: "true"
+      - equal:
+          path: metadata.annotations["harnesses.holos.run/tool-list"]
+          value: "true"
+        documentIndex: 0
+      - equal:
+          path: metadata.annotations["harnesses.holos.run/tool-list"]
+          value: "true"
+        documentIndex: 1
+      - notExists:
+          path: metadata.annotations["harnesses.holos.run/tool-list"]
+        documentIndex: 2
 
   - it: should run on the chart worker pool with the default snapshot location and built-in image
     set:

@@ -690,7 +690,7 @@ func TestCompileAgentInjectsCredentialsAtGateway(t *testing.T) {
 		},
 	}}
 	harness := &v1alpha3.Harness{
-		ObjectMeta: metav1.ObjectMeta{Name: "kagent", Namespace: "test"},
+		ObjectMeta: metav1.ObjectMeta{Name: "kagent", Namespace: "test", Annotations: map[string]string{translator.ToolListDeclaration: "true"}},
 		Spec: v1alpha3.HarnessSpec{
 			Kagent: &v1alpha3.KagentHarness{},
 
@@ -761,7 +761,7 @@ func TestCompileAgentInjectsCredentialsAtGateway(t *testing.T) {
 
 func TestCompileAgentSharedADKConfig(t *testing.T) {
 	harness := &v1alpha3.Harness{
-		ObjectMeta: metav1.ObjectMeta{Name: "kagent", Namespace: "test"},
+		ObjectMeta: metav1.ObjectMeta{Name: "kagent", Namespace: "test", Annotations: map[string]string{translator.ToolListDeclaration: "true"}},
 		Spec: v1alpha3.HarnessSpec{
 			Kagent:    &v1alpha3.KagentHarness{},
 			Workload:  v1alpha3.HarnessWorkload{Image: new("example.com/kagent@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")},

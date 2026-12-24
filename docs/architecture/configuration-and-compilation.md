@@ -117,6 +117,11 @@ later would reach an agent that does not list it. The way out is to list no tool
 which gives the Agent the whole server. Claude Code cannot keep to a list, so a
 Harness for it does not declare this.
 
+Both settings hold for the tools that the runtime offers to the model. They do not
+hold for the agent's shell, which can reach the server's address as the runtime
+does, with the credential that the gateway adds. A tool that an agent must never
+use has to be refused by the server, or by a gateway before it.
+
 This failure also withdraws the Agent's latest successful revision, which may be
 older than the setting and would then pass over it. New Sessions, and
 forks of a checkpoint, are refused until a revision is ready again. A running

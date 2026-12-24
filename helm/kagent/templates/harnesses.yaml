@@ -15,6 +15,10 @@ metadata:
   annotations:
     # The release's runtime images wait for a person where requireApproval says so.
     harnesses.holos.run/approval: "true"
+    {{- if ne $adapter "claude" }}
+    # Claude Code gets every tool of a server, whatever the Agent lists.
+    harnesses.holos.run/tool-list: "true"
+    {{- end }}
 spec:
   {{ $adapter }}: {}
   substrate:

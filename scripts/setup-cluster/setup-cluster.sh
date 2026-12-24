@@ -43,6 +43,7 @@ metadata:
   namespace: kagent
   annotations:
     harnesses.holos.run/approval: "true"
+    harnesses.holos.run/tool-list: "true"
 spec:
   kagent: {}
   workload:

@@ -218,7 +218,7 @@ func TestRepeatedMCPBindings(t *testing.T) {
 				harness.Spec.Claude = &v1alpha3.ClaudeHarness{}
 				model.Spec.Provider = v1alpha3.ModelProviderAnthropic
 			}
-			harness.Annotations = map[string]string{translator.ApprovalDeclaration: "true"}
+			harness.Annotations = map[string]string{translator.ApprovalDeclaration: "true", translator.ToolListDeclaration: "true"}
 			server := remoteMCPServer("files", "https://tools.example.com/mcp")
 			server.Namespace = "shared"
 			server.Spec.AllowedNamespaces = &v1alpha3.AllowedNamespaces{From: v1alpha3.NamespacesFromAll}

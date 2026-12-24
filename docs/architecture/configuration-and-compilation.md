@@ -89,36 +89,48 @@ installations must opt into Responses to use Codex. Operator values files and
 
 ### What a Harness declares
 
-`tools[].mcp.requireApproval` works only when the runtime waits for a person,
-and an image that kagent does not know can ignore it in silence. A Harness says
-that it waits with an annotation:
+Two settings of a tool binding work only when the runtime obeys them, and an image
+that kagent does not know can ignore them in silence. A Harness says that it obeys
+with an annotation for each:
+
+| Setting | Annotation | What it declares |
+| --- | --- | --- |
+| `tools[].mcp.requireApproval` | `harnesses.holos.run/approval` | It waits for a person before a tool runs |
+| `tools[].mcp.tools` | `harnesses.holos.run/tool-list` | It gives the agent only the tools that the list names |
 
 ```yaml
 metadata:
   annotations:
     harnesses.holos.run/approval: "true"
+    harnesses.holos.run/tool-list: "true"
 ```
 
-An Agent with `requireApproval` on any tool binding, or on one of a subagent, does
-not compile on a Harness without it. The Agent reports `Compatible=False` with the
-reason `UndeclaredByHarness`, and the message names the server and the annotation.
-kagent asks the same of each Harness type, since `workload.image` can replace the
-built-in runtime.
+An Agent with one of these settings on any tool binding, or on one of a subagent,
+does not compile on a Harness without its annotation. The Agent reports
+`Compatible=False` with the reason `UndeclaredByHarness`, and the message names the
+server and the annotation. kagent asks the same of each Harness type, since
+`workload.image` can replace the built-in runtime.
+
+A list needs the declaration whatever the server offers, also when it names every
+tool, and when kagent has not read the server. Otherwise a tool that the server adds
+later would reach an agent that does not list it. The way out is to list no tools,
+which gives the Agent the whole server. Claude Code cannot keep to a list, so a
+Harness for it does not declare this.
 
 This failure also withdraws the Agent's latest successful revision, which may be
-older than the mark and would then call the tool without asking. New Sessions, and
+older than the setting and would then pass over it. New Sessions, and
 forks of a checkpoint, are refused until a revision is ready again. A running
 Session keeps its revision. kagent makes this check before it resolves any other
 reference, so another failure does not hide it, and a Harness that is gone declares
 nothing.
 
-On a Harness that declares approval, a new mark is an edit like any other: Sessions
-start on the previous revision until the one with the mark is ready, and a Session or
-a checkpoint from before the mark keeps the revision it has.
+On a Harness that declares it, a new mark or list is an edit like any other: Sessions
+start on the previous revision until the new one is ready, and a Session or a
+checkpoint from before the edit keeps the revision it has.
 
 kagent believes the annotation and does not test the image. Use admission policy
 to decide who may write annotations of `harnesses.holos.run`. The default
-Harnesses of the chart declare approval.
+Harnesses of the chart declare approval, and all but Claude's declare the tool list.
 
 ### Harness images and workload overrides
 

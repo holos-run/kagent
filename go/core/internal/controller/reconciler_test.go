@@ -685,6 +685,11 @@ func TestUndeclaredApprovalWithdrawsLastSuccessfulRevision(t *testing.T) {
 		}
 	}
 
+	// A Harness that is gone declares nothing, and does not bring r1 back.
+	harnesses.DeleteObject(key[:len("team-a/")] + runner.Name)
+	waitFor(t, func() bool { return states.GetKey(key).CompilationFailure.Reason == "ReferenceResolutionFailed" })
+	require.True(t, states.GetKey(key).withdrawsRevision())
+
 	declaring := runner.DeepCopy()
 	declaring.Annotations = map[string]string{translator.ApprovalDeclaration: "true"}
 	harnesses.UpdateObject(declaring)

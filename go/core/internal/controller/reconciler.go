@@ -177,10 +177,10 @@ func compilationFailure(err error) *ReconciliationFailure {
 	var missingPool *translator.WorkerPoolNotFoundError
 	switch {
 	case errors.As(err, &undeclared):
-		return &ReconciliationFailure{
-			Condition: kagentv1alpha3.AgentConditionCompatible, Reason: "UndeclaredByHarness",
-			Message: err.Error(), WithdrawRevision: true,
+		if !undeclared.Missing {
+			condition, reason = kagentv1alpha3.AgentConditionCompatible, "UndeclaredByHarness"
 		}
+		return &ReconciliationFailure{Condition: condition, Reason: reason, Message: err.Error(), WithdrawRevision: true}
 	case errors.As(err, &validation):
 		// TODO(tim): Separate structural Agent validation from resolved
 		// compatibility failures so invalid sources do not report Accepted=True

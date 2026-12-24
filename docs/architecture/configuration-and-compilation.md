@@ -105,9 +105,16 @@ reason `UndeclaredByHarness`, and the message names the server and the annotatio
 kagent asks the same of each Harness type, since `workload.image` can replace the
 built-in runtime.
 
-This failure also withdraws the Agent's latest successful revision, which was
-built before the mark and would call the tool without asking. New Sessions are
-refused until a revision is ready again. A running Session keeps its revision.
+This failure also withdraws the Agent's latest successful revision, which may be
+older than the mark and would then call the tool without asking. New Sessions, and
+forks of a checkpoint, are refused until a revision is ready again. A running
+Session keeps its revision. kagent makes this check before it resolves any other
+reference, so another failure does not hide it, and a Harness that is gone declares
+nothing.
+
+On a Harness that declares approval, a new mark is an edit like any other: Sessions
+start on the previous revision until the one with the mark is ready, and a Session or
+a checkpoint from before the mark keeps the revision it has.
 
 kagent believes the annotation and does not test the image. Use admission policy
 to decide who may write annotations of `harnesses.holos.run`. The default

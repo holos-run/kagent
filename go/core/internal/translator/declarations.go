@@ -4,6 +4,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"istio.io/istio/pkg/kube/krt"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/kagent-dev/kagent/go/api/v1alpha3"
 )
 
 // HarnessDeclarationDomain is the domain of the annotations by which a platform
@@ -20,9 +25,9 @@ const ApprovalDeclaration = HarnessDeclarationDomain + "/approval"
 // Harness has to declare before the Agent compiles.
 type harnessDeclaration struct {
 	annotation string
-	// needs describes what in one agent of the tree needs it, one entry each,
-	// or returns nothing.
-	needs func(*AgentInput) []string
+	// needs describes what in one template of the tree needs it, one entry
+	// each, or returns nothing.
+	needs func(*v1alpha3.AgentTemplateSpec) []string
 	// ability completes "Harness x does not declare that it ...".
 	ability string
 }
@@ -36,54 +41,84 @@ var harnessDeclarations = []harnessDeclaration{{
 }}
 
 // UndeclaredHarnessError reports an Agent that needs what its Harness does not
-// declare. Unlike other incompatibilities it also withdraws the Agent's last
-// good revision, which was built without the need and would pass over it.
+// declare, or whose Harness is gone, which declares nothing. Unlike other
+// failures it also withdraws the Agent's last good revision, which may have been
+// built without the need and would pass over it.
 type UndeclaredHarnessError struct {
-	Harness string
+	Harness types.NamespacedName
+	// Missing is whether the Harness does not exist.
+	Missing bool
 	// Problems has one sentence for each missing declaration.
 	Problems []string
 }
 
 // Error implements error.
 func (e *UndeclaredHarnessError) Error() string {
-	return strings.Join(e.Problems, "; ")
+	problems := strings.Join(e.Problems, "; ")
+	if e.Missing {
+		return fmt.Sprintf("resolve Harness %q: not found; %s", e.Harness, problems)
+	}
+	return problems
 }
 
 // checkDeclarations compares what the Agent and its subagents need with what
-// the Harness declares.
-func checkDeclarations(harness *HarnessConfiguration, root *AgentInput) error {
+// the Harness declares; harness is nil when it does not exist. It reads the
+// templates as written and runs before any other reference is resolved, so that
+// no other failure hides a need and leaves the last good revision in use.
+func (c *Compiler) checkDeclarations(key types.NamespacedName, harness *v1alpha3.Harness, root *TemplateConfiguration) error {
+	specs := c.reachableTemplates(root)
 	var problems []string
 	for _, declaration := range harnessDeclarations {
-		if harness.Source.Annotations[declaration.annotation] == "true" {
+		if harness != nil && harness.Annotations[declaration.annotation] == "true" {
 			continue
 		}
-		if needs := treeNeeds(root, declaration.needs); len(needs) != 0 {
-			problems = append(problems, fmt.Sprintf(
-				"Harness %q does not declare that it %s (annotation %s), which the Agent needs for %s: name a Harness that declares it",
-				harness.Name, declaration.ability, declaration.annotation, strings.Join(needs, ", "),
-			))
+		var needs []string
+		for _, spec := range specs {
+			needs = append(needs, declaration.needs(spec)...)
 		}
+		if len(needs) == 0 {
+			continue
+		}
+		slices.Sort(needs)
+		problems = append(problems, fmt.Sprintf(
+			"Harness %q does not declare that it %s (annotation %s), which the Agent needs for %s: name a Harness that declares it",
+			key.Name, declaration.ability, declaration.annotation, strings.Join(slices.Compact(needs), ", "),
+		))
 	}
 	if len(problems) == 0 {
 		return nil
 	}
-	return &UndeclaredHarnessError{Harness: harness.Name, Problems: problems}
+	return &UndeclaredHarnessError{Harness: key, Missing: harness == nil, Problems: problems}
 }
 
-func treeNeeds(agent *AgentInput, needs func(*AgentInput) []string) []string {
-	found := needs(agent)
-	for _, shared := range agent.Shared {
-		found = append(found, treeNeeds(shared.Agent, needs)...)
+// reachableTemplates returns root and each template its subagents name, once,
+// leaving out what does not exist. It does not judge the tree; resolveTree does.
+func (c *Compiler) reachableTemplates(root *TemplateConfiguration) []*v1alpha3.AgentTemplateSpec {
+	specs, seen := []*v1alpha3.AgentTemplateSpec{&root.Spec}, map[string]struct{}{}
+	for i := 0; i < len(specs); i++ {
+		for _, tool := range specs[i].Tools {
+			if tool.SubAgent == nil || tool.SubAgent.TemplateRef == nil {
+				continue
+			}
+			name := tool.SubAgent.TemplateRef.Name
+			if _, ok := seen[name]; ok {
+				continue
+			}
+			seen[name] = struct{}{}
+			key := types.NamespacedName{Namespace: root.Namespace, Name: name}
+			if child := krt.FetchOne(c.ctx, c.collections.AgentTemplates, krt.FilterObjectName(key)); child != nil {
+				specs = append(specs, &(*child).Spec)
+			}
+		}
 	}
-	slices.Sort(found)
-	return slices.Compact(found)
+	return specs
 }
 
-func approvalBindings(agent *AgentInput) []string {
+func approvalBindings(spec *v1alpha3.AgentTemplateSpec) []string {
 	var servers []string
-	for _, tool := range agent.MCPTools {
-		if tool.Binding.RequireApproval {
-			servers = append(servers, fmt.Sprintf("RemoteMCPServer %q with requireApproval", tool.Server.Name))
+	for _, tool := range spec.Tools {
+		if tool.MCP != nil && tool.MCP.RequireApproval {
+			servers = append(servers, fmt.Sprintf("%s %q with requireApproval", tool.MCP.Server.Kind, tool.MCP.Server.Name))
 		}
 	}
 	return servers

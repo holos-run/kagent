@@ -67,10 +67,43 @@ func TestCompileAgentRequiresDeclaredApproval(t *testing.T) {
 				}
 				var undeclared *translator.UndeclaredHarnessError
 				require.ErrorAs(t, err, &undeclared)
-				require.Equal(t, "runner", undeclared.Harness)
+				require.Equal(t, "runner", undeclared.Harness.Name)
+				require.False(t, undeclared.Missing)
 				require.ErrorContains(t, err, translator.ApprovalDeclaration)
 				require.ErrorContains(t, err, `RemoteMCPServer "payments"`)
 			})
 		}
 	}
+}
+
+// Another failure must not hide the need, since it would leave the last good
+// revision in use.
+func TestCompileAgentChecksApprovalBeforeOtherReferences(t *testing.T) {
+	harness := &v1alpha3.Harness{
+		ObjectMeta: metav1.ObjectMeta{Name: "runner", Namespace: "test"},
+		Spec:       v1alpha3.HarnessSpec{Kagent: &v1alpha3.KagentHarness{}},
+	}
+	approved := v1alpha3.ToolBinding{MCP: &v1alpha3.MCPToolBinding{
+		Server: corev1.TypedObjectReference{Kind: "RemoteMCPServer", Name: "payments"}, RequireApproval: true,
+	}}
+	gone := v1alpha3.ToolBinding{SubAgent: &v1alpha3.SubAgentToolBinding{Name: "gone", TemplateRef: &corev1.LocalObjectReference{Name: "gone"}}}
+	template := &v1alpha3.AgentTemplate{Spec: v1alpha3.AgentTemplateSpec{
+		ModelConfig: &v1alpha3.ObjectReference{Name: "missing-model"}, Tools: []v1alpha3.ToolBinding{gone, approved},
+	}}
+	for name, objects := range map[string][]any{"harness exists": {harness}, "harness is gone": nil} {
+		t.Run(name, func(t *testing.T) {
+			_, err := compiler(t, objects...).CompileAgent(t.Context(), inlineAgent(harness, template))
+			var undeclared *translator.UndeclaredHarnessError
+			require.ErrorAs(t, err, &undeclared)
+			require.Equal(t, objects == nil, undeclared.Missing)
+			require.ErrorContains(t, err, `RemoteMCPServer "payments"`)
+		})
+	}
+
+	plain := template.DeepCopy()
+	plain.Spec.Tools = nil
+	_, err := compiler(t).CompileAgent(t.Context(), inlineAgent(harness, plain))
+	require.ErrorContains(t, err, "not found")
+	var undeclared *translator.UndeclaredHarnessError
+	require.NotErrorAs(t, err, &undeclared, "an Agent that needs nothing keeps its last good revision")
 }

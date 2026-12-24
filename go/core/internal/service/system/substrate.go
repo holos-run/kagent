@@ -495,12 +495,13 @@ type substrateScope struct {
 }
 
 func (s *Service) resolveSubstrateScope(requested string) (substrateScope, error) {
+	observed := s.observed()
 	switch {
-	case requested == "" && len(s.observedNamespaces) == 0:
+	case requested == "" && len(observed) == 0:
 		return substrateScope{all: true}, nil
 	case requested == "":
-		return substrateScope{namespaces: slices.Clone(s.observedNamespaces)}, nil
-	case len(s.observedNamespaces) == 0 || slices.Contains(s.observedNamespaces, requested):
+		return substrateScope{namespaces: slices.Clone(observed)}, nil
+	case len(observed) == 0 || slices.Contains(observed, requested):
 		return substrateScope{namespaces: []string{requested}}, nil
 	default:
 		return substrateScope{}, serviceerrors.NewPermissionDenied(fmt.Sprintf("Namespace %q is not watched by this controller", requested), nil)

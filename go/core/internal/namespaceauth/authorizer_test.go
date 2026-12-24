@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kagent-dev/kagent/go/api/authorization"
+	"github.com/kagent-dev/kagent/go/core/internal/namespacefile"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
 )
 
@@ -315,4 +316,31 @@ func namespaceScope(namespaces ...string) authorization.AuthorizationScope {
 			Values:    namespaces,
 		}}}},
 	}
+}
+
+func TestAdd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "namespaces.yaml")
+	file, err := namespacefile.Open(path, 0)
+	require.NoError(t, err)
+	authorizer := newTestAuthorizer(t, testPolicy)
+	authorizer.Add(file)
+	allowed := func(group, namespace string) bool {
+		return authorizer.Check(t.Context(), principal(group), auth.VerbCreate, auth.Resource{Type: "Agent", Namespace: namespace, Name: "a"}) == nil
+	}
+	require.True(t, allowed("/projects/team-a/roles/owner", "team-a"))
+	require.False(t, allowed("/projects/team-c/roles/owner", "team-c"))
+
+	require.NoError(t, os.WriteFile(path, []byte(`namespaces: {team-c: ["/projects/team-c/roles/owner"], team-a: ["/projects/team-a/roles/viewer"]}`), 0o600))
+	require.True(t, allowed("/projects/team-c/roles/owner", "team-c"))
+	require.False(t, allowed("/projects/team-c/roles/owner", "team-b"))
+	require.True(t, allowed("/projects/team-a/roles/viewer", "team-a"))
+	require.True(t, allowed("/projects/team-a/roles/owner", "team-a"), "the policy's own grants stay")
+	scope, err := authorizer.Scope(t.Context(), principal("/projects/team-c/roles/owner"), auth.VerbGet, "Agent")
+	require.NoError(t, err)
+	require.Equal(t, namespaceScope("team-c"), scope)
+
+	replacePolicy(t, path, "namespaces: {}")
+	require.False(t, allowed("/projects/team-c/roles/owner", "team-c"))
+	require.False(t, allowed("/projects/team-a/roles/viewer", "team-a"))
+	require.True(t, allowed("/projects/team-a/roles/owner", "team-a"))
 }

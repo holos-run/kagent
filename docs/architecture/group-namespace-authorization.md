@@ -98,11 +98,50 @@ to read or parse at startup stops the controller. Later, the last valid policy
 stays in force: a file that cannot be read is tried again at the next check,
 and one that cannot be parsed is logged once and read again when it changes.
 
+## Namespaces added while the controller runs
+
+`kubernetes.watchNamespaces` is fixed when the controller starts. A platform
+that gives agents to new teams can name more namespaces in a second file, which
+the controller follows while it runs:
+
+```yaml
+namespaces:
+  team-b:
+    - /projects/team-b/roles/owner
+  team-c: []
+```
+
+Each key is a namespace to watch, and its value lists the groups that may take
+every action there, added to the policy file's grants. The file has no
+`adminGroups`, so its writer cannot grant more than the namespaces it adds.
+Without a policy file the groups have no effect.
+
+The writer of the file prepares a namespace first: the controller's ServiceAccount
+needs a RoleBinding there with the rights the chart's Roles give. Add the
+namespace to the file after the RoleBinding, and remove the RoleBinding after the
+namespace is off the file.
+
+- **Adding.** Before it starts the watches the controller checks that it may list
+  and watch each kind. A namespace where it may not is logged and tried again
+  every few seconds, and holds up no other namespace. The objects appear together
+  after the first full list, Agents last.
+- **Removing.** A namespace that holds Agents or SandboxTemplates stays watched
+  until they are gone, so that their cleanup completes. The groups lose their
+  grant at once. If the controller's rights there are gone, it stops the watches
+  without treating the objects as deleted.
+- **An absent or damaged file.** A file that is absent at startup is an empty
+  list. Later, a file that disappears or does not parse leaves the last valid
+  list in force.
+
+With leader election on, a lost lease restarts the controller and cuts its open
+requests. With one replica, set `config.kubernetes.leaderElection` to `false`.
+
 ## Configuration
 
 | Flag | Purpose |
 | --- | --- |
 | `--authorization-config` | Policy file. Empty keeps `NoopAuthorizer`. |
+| `--namespaces-file` | File of more namespaces to watch, with their groups. Requires `kubernetes.watchNamespaces`. |
 | `--oidc-issuer` | HTTPS issuer whose signature user tokens must carry. Requires `trusted-proxy` mode. |
 | `--oidc-audience` | Comma-separated audiences a verified token may carry. |
 | `--oidc-ca-file` | PEM bundle added to the system roots to reach the issuer. |
@@ -111,7 +150,9 @@ and one that cannot be parsed is logged once and read again when it changes.
 
 With Helm, create a ConfigMap in the release namespace with an
 `authorization.yaml` key and name it in `controller.authorization.configMap`.
-The chart mounts it at `/etc/kagent/authorization` and passes the flags.
+The chart mounts it at `/etc/kagent/authorization` and passes the flags. Name the
+ConfigMap of added namespaces, with a `namespaces.yaml` key, in
+`controller.namespacesConfigMap`; the chart mounts it at `/etc/kagent/namespaces`.
 
 ```yaml
 config:

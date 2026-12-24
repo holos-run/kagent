@@ -30,6 +30,7 @@ import (
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 	authimpl "github.com/kagent-dev/kagent/go/core/internal/httpserver/auth"
 	"github.com/kagent-dev/kagent/go/core/internal/namespaceauth"
+	"github.com/kagent-dev/kagent/go/core/internal/namespacefile"
 	"github.com/kagent-dev/kagent/go/core/pkg/app"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
 	"github.com/kagent-dev/kagent/go/core/pkg/config"
@@ -41,6 +42,7 @@ func main() {
 	level := flag.String("log-level", "", "Override the configured logging level")
 	var access accessFlags
 	flag.StringVar(&access.policy, "authorization-config", "", "Authorization policy file that grants namespaces to groups; empty permits every action")
+	flag.StringVar(&access.namespaces, "namespaces-file", "", "File of more namespaces to watch, each with the groups that may act in it; it may change while the controller runs")
 	flag.StringVar(&access.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose signature trusted-proxy bearer tokens must carry; empty trusts the proxy")
 	flag.StringVar(&access.oidcCAFile, "oidc-ca-file", "", "PEM bundle added to the system roots to reach the OIDC issuer")
 	flag.StringVar(&access.oidcAudience, "oidc-audience", "", "Comma-separated audiences, such as the proxy's client ID, that a verified token may carry")
@@ -58,6 +60,7 @@ const authorizationReloadInterval = 10 * time.Second
 // accessFlags select how the controller verifies and authorizes callers.
 type accessFlags struct {
 	policy       string
+	namespaces   string
 	oidcIssuer   string
 	oidcCAFile   string
 	oidcAudience string
@@ -128,6 +131,18 @@ func run(path string, check bool, level string, access accessFlags) error {
 		}
 		authorizer = namespaces
 	}
+	if access.namespaces != "" {
+		if len(cfg.GetKubernetes().GetWatchNamespaces()) == 0 {
+			return fmt.Errorf("--namespaces-file requires kubernetes.watchNamespaces")
+		}
+		added, err := namespacefile.Open(access.namespaces, authorizationReloadInterval)
+		if err != nil {
+			return err
+		}
+		if namespaces != nil {
+			namespaces.Add(added)
+		}
+	}
 	if check {
 		return nil
 	}
@@ -155,7 +170,7 @@ func run(path string, check bool, level string, access accessFlags) error {
 	}
 	// These downward-API inputs describe this pod, not runtime defaults.
 	podTelemetryDefaults(cfg, os.Getenv) //nolint:forbidigo // Private pod identity supplied by Helm.
-	if err := app.Run(ctx, cfg, app.Options{Authenticator: authenticator, Authorizer: authorizer}); err != nil {
+	if err := app.Run(ctx, cfg, app.Options{Authenticator: authenticator, Authorizer: authorizer, NamespacesFile: access.namespaces}); err != nil {
 		slog.Default().ErrorContext(ctx, "controller stopped", "error", err)
 		return err
 	}

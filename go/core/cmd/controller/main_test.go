@@ -49,6 +49,23 @@ func TestCheckConfigReadsAuthorizationPolicy(t *testing.T) {
 	require.ErrorContains(t, run(path, true, "", accessFlags{policy: policy}), policy)
 }
 
+func TestCheckConfigReadsNamespacesFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "controller.yaml")
+	namespaces := filepath.Join(dir, "namespaces.yaml")
+	const database = "database: {owner: {urlFile: database-url, role: kagent_owner}, readWrite: {urlFile: database-url, role: kagent_readwrite}}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "database-url"), []byte("postgres://localhost/kagent"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(database), 0o600))
+	require.ErrorContains(t, run(path, true, "", accessFlags{namespaces: namespaces}), "requires kubernetes.watchNamespaces")
+
+	require.NoError(t, os.WriteFile(path, []byte(database+"kubernetes: {watchNamespaces: [kagent]}\n"), 0o600))
+	require.NoError(t, run(path, true, "", accessFlags{namespaces: namespaces}), "the file may be absent")
+	require.NoError(t, os.WriteFile(namespaces, []byte("namespaces: {team-a: [/projects/team-a/roles/owner]}\n"), 0o600))
+	require.NoError(t, run(path, true, "", accessFlags{namespaces: namespaces}))
+	require.NoError(t, os.WriteFile(namespaces, []byte("adminGroups: [/projects/team-a/roles/owner]\n"), 0o600))
+	require.ErrorContains(t, run(path, true, "", accessFlags{namespaces: namespaces}), namespaces)
+}
+
 func TestAccessFlagsValidate(t *testing.T) {
 	scenarios := []struct {
 		name  string

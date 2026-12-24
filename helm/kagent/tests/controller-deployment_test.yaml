@@ -492,6 +492,49 @@ tests:
                 - key: authorization.yaml
                   path: authorization.yaml
 
+  - it: watches only the configured namespaces without a namespaces ConfigMap
+    template: controller-deployment.yaml
+    set:
+      rbac.namespaces: [kagent]
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --namespaces-file=/etc/kagent/namespaces/namespaces.yaml
+
+  - it: mounts the namespaces ConfigMap, which may be absent, and passes its file
+    template: controller-deployment.yaml
+    set:
+      rbac.namespaces: [kagent]
+      controller.namespacesConfigMap: kagent-namespaces
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespaces-file=/etc/kagent/namespaces/namespaces.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: controller-namespaces
+            mountPath: /etc/kagent/namespaces
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: controller-namespaces
+            configMap:
+              name: kagent-namespaces
+              optional: true
+              items:
+                - key: namespaces.yaml
+                  path: namespaces.yaml
+
+  - it: refuses a namespaces ConfigMap for a controller that watches every namespace
+    template: controller-deployment.yaml
+    set:
+      controller.namespacesConfigMap: kagent-namespaces
+    asserts:
+      - failedTemplate:
+          errorPattern: controller.namespacesConfigMap requires a list of namespaces to watch
+
   - it: verifies forwarded tokens against the OIDC issuer
     template: controller-deployment.yaml
     set:

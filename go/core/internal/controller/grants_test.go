@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -196,7 +197,7 @@ func TestAgentStartupRecoversOfflineDeletions(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				collections, _ := newPreparationTestCollections(t, "gvisor")
-				collections.watchNamespaces = namespaces
+				collections.watches = func(namespace string) bool { return len(namespaces) == 0 || slices.Contains(namespaces, namespace) }
 				// Delete before registering handlers: no KRT event can recover it.
 				collections.Agents.(krt.StaticCollection[*v1alpha3.Agent]).DeleteObject("team-a/assistant")
 				synctest.Wait()

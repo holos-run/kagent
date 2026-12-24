@@ -41,6 +41,8 @@ kind: Harness
 metadata:
   name: assistant
   namespace: kagent
+  annotations:
+    harnesses.holos.run/approval: "true"
 spec:
   kagent: {}
   workload:

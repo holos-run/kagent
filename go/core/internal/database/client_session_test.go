@@ -542,6 +542,15 @@ func TestForkSessionCopiesBoundedHistory(t *testing.T) {
 	if err := deleteSession(ctx, client, fork.GetId()); err != nil {
 		t.Fatal(err)
 	}
+	// While the Agent's latest revision is withdrawn, a checkpoint starts no
+	// Session either.
+	withdrawn := pair
+	withdrawn.DesiredRevision, withdrawn.WithdrawLatest = "", true
+	require.NoError(t, client.UpsertAgentDefinition(ctx, withdrawn))
+	_, _, err = client.ForkSession(ctx, checkpoint2.GetId(), "alice", "fork-request-withdrawn", uuid.NewString())
+	require.ErrorIs(t, err, ErrFailedPrecondition)
+	require.NoError(t, client.UpsertAgentDefinition(ctx, pair))
+	require.NoError(t, recordErr(client.RecordRuntimeRevision(ctx, revision, RecordRevisionOptions{Ready: true})))
 	fork2, created, err := client.ForkSession(ctx, checkpoint2.GetId(), "alice", "fork-request-2", fork2ID)
 	require.Equal(t, fork.GetId()+"-"+string(copied.ID), fork2.GetName())
 	if err != nil || !created || fork2.GetId() != fork2ID {

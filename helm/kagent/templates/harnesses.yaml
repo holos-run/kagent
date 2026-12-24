@@ -12,6 +12,9 @@ metadata:
   namespace: {{ include "kagent.namespace" $ }}
   labels:
     {{- include "kagent.labels" $ | nindent 4 }}
+  annotations:
+    # The release's runtime images wait for a person where requireApproval says so.
+    harnesses.holos.run/approval: "true"
 spec:
   {{ $adapter }}: {}
   substrate:

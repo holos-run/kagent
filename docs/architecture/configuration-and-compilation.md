@@ -89,6 +89,39 @@ The chart's default OpenAI ModelConfig sets `openAI.apiFormat: responses`. Codex
 requires the Responses API, and the kagent runtime supports it, so one default
 model serves both default Harnesses.
 
+### What a Harness declares
+
+`tools[].mcp.requireApproval` works only when the runtime waits for a person,
+and an image that kagent does not know can ignore it in silence. A Harness says
+that it waits with an annotation:
+
+```yaml
+metadata:
+  annotations:
+    harnesses.holos.run/approval: "true"
+```
+
+An Agent with `requireApproval` on any tool binding, or on one of a subagent, does
+not compile on a Harness without it. The Agent reports `Compatible=False` with the
+reason `UndeclaredByHarness`, and the message names the server and the annotation.
+kagent asks the same of each Harness type, since `workload.image` can replace the
+built-in runtime.
+
+This failure also withdraws the Agent's latest successful revision, which may be
+older than the mark and would then call the tool without asking. New Sessions, and
+forks of a checkpoint, are refused until a revision is ready again. A running
+Session keeps its revision. kagent makes this check before it resolves any other
+reference, so another failure does not hide it, and a Harness that is gone declares
+nothing.
+
+On a Harness that declares approval, a new mark is an edit like any other: Sessions
+start on the previous revision until the one with the mark is ready, and a Session or
+a checkpoint from before the mark keeps the revision it has.
+
+kagent believes the annotation and does not test the image. Use admission policy
+to decide who may write annotations of `harnesses.holos.run`. The default
+Harnesses of the chart declare approval.
+
 ### Harness images and workload overrides
 
 For built-in kagent, Claude, and Codex Harnesses, the whole `workload` block is
@@ -208,7 +241,8 @@ references are resolved under the root Agent's Harness; they do not require
 separate Agents or matching Harness references.
 
 A failed compile or apply retains the previous successful revision, which
-remains available for fresh Sessions during pending or failed edits. Initial
+remains available for fresh Sessions during pending or failed edits. The one
+exception is a Harness that does not declare what the Agent needs, below. Initial
 creation requires a successful revision. Existing Sessions and creation retries
 keep their pinned revision until a caller
 [upgrades the Session](runtime-and-lifecycle.md#upgrading-a-session-to-a-newer-revision).
@@ -583,6 +617,7 @@ Agent's last successful revision.
 
 Namespace reference policies constrain compilation. Failed resolution preserves
 the last successful revision for new sessions; existing sessions remain pinned.
+Only [a missing Harness declaration](#what-a-harness-declares) withdraws it.
 
 This replaces implicit label selection and the old template/Harness inputs as a
 breaking API change. SandboxTemplate hosting configuration is not part of this

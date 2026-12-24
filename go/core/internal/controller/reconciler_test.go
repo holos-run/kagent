@@ -606,6 +606,97 @@ func TestReferencePolicyFailurePreservesLastSuccessfulRevision(t *testing.T) {
 	}
 }
 
+// An approval mark that arrives after a good revision must not be passed over by
+// new Sessions on that revision, unlike any other failed edit.
+func TestUndeclaredApprovalWithdrawsLastSuccessfulRevision(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	dsn := dbtest.StartT(ctx, t)
+	dbtest.MigrateT(t, dsn, false)
+	pool, err := database.Connect(ctx, &database.PostgresConfig{Pool: dbtest.PoolConfig(dsn)})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	store := database.NewClient(pool, "public")
+	opts := krt.NewOptionsBuilder(ctx.Done(), "undeclared-approval", nil)
+
+	model := &kagentv1alpha3.ModelConfig{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "model"}, Spec: kagentv1alpha3.ModelConfigSpec{Provider: kagentv1alpha3.ModelProviderOpenAI, Model: "example"}}
+	server := &kagentv1alpha3.RemoteMCPServer{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "payments"}, Spec: kagentv1alpha3.RemoteMCPServerSpec{URL: "https://tools.example.com"}}
+	runner := harness("team-a", "runner", nil)
+	runner.Spec.Kagent = &kagentv1alpha3.KagentHarness{}
+	runner.Spec.Substrate = kagentv1alpha3.RuntimeSubstratePolicy{WorkerPoolRef: kagentv1alpha3.WorkerPoolReference{Name: "default"}, SnapshotPolicy: kagentv1alpha3.RuntimeSnapshotPolicy{Location: "snapshots"}}
+	runner.Spec.Workload.Image = new("example.com/runtime@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	agent := &kagentv1alpha3.Agent{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "agent", UID: "agent-uid"}, Spec: kagentv1alpha3.AgentSpec{
+		HarnessRef: corev1.LocalObjectReference{Name: runner.Name},
+		Template: kagentv1alpha3.AgentTemplateSource{Inline: &kagentv1alpha3.AgentTemplateSpec{
+			ModelConfig: &kagentv1alpha3.ModelConfigReference{Name: model.Name},
+			Tools:       []kagentv1alpha3.ToolBinding{{MCP: &kagentv1alpha3.MCPToolBinding{Server: kagentv1alpha3.MCPServerReference{Name: server.Name}}}},
+		}},
+	}}
+	models := krt.NewMutableCollection(nil, []*kagentv1alpha3.ModelConfig{model}, opts.WithName("Models")...)
+	harnesses := krt.NewMutableCollection(nil, []*kagentv1alpha3.Harness{runner}, opts.WithName("Harnesses")...)
+	agents := krt.NewMutableCollection(nil, []*kagentv1alpha3.Agent{agent}, opts.WithName("Agents")...)
+	namespaces := krt.NewMutableCollection(nil, []translator.NamespaceObservation{{Name: "team-a", Namespace: &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}}}, opts.WithName("Namespaces")...)
+	mock := krttest.NewMock(t, []any{server, &atev1.WorkerPool{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "default"}}})
+	inputs := translator.Collections{
+		Namespaces: namespaces.AsCollection(), WorkerPools: krttest.GetMockCollection[*atev1.WorkerPool](mock), Harnesses: harnesses.AsCollection(),
+		AgentTemplates: krttest.GetMockCollection[*kagentv1alpha3.AgentTemplate](mock), RemoteMCPServers: krttest.GetMockCollection[*kagentv1alpha3.RemoteMCPServer](mock),
+		Secrets: krttest.GetMockCollection[*corev1.Secret](mock), ConfigMaps: krttest.GetMockCollection[*corev1.ConfigMap](mock),
+	}
+	_, inputs.ResolvedModelConfigs = newModelConfigReconciliations(models.AsCollection(), inputs.ConfigMaps, inputs.Secrets, opts)
+	observations := krt.NewMutableCollection[AgentRuntimeObservation](nil, nil, opts.WithName("Observations")...)
+	states := newAgentReconciliations(agents.AsCollection(), inputs, observations.AsCollection(), opts, testRuntimeDefaults(), nil)
+	reconciler := &Reconciler{store: store, templates: &fakeActorTemplates{}, collections: Collections{Reconciliations: states, AgentRuntimeObservations: observations}}
+
+	require.NoError(t, store.UpsertAgentDefinition(ctx, database.AgentDefinition{Namespace: agent.Namespace, AgentName: agent.Name, AgentUID: string(agent.UID), DesiredRevision: "r1"}))
+	_, err = store.RecordRuntimeRevision(ctx, database.RuntimeRevision{Revision: "r1", Namespace: agent.Namespace, AgentName: agent.Name, AgentUID: string(agent.UID), SourceSnapshot: []byte(`{}`), AgentCard: &a2apb.AgentCard{Name: agent.Name}, ActorTemplateAtespace: agent.Namespace, ActorTemplateName: "r1", ActorTemplateUID: "actor-uid"}, database.RecordRevisionOptions{Ready: true})
+	require.NoError(t, err)
+	create := func(key string) (*apiv1.Session, error) {
+		session, _, err := store.CreateSession(ctx, &apiv1.Session{Id: uuid.NewString(), Creator: "alice", Agent: &apiv1.AgentProvenance{Ref: &apiv1.ResourceReference{Namespace: agent.Namespace, Name: agent.Name}}}, key)
+		return session, err
+	}
+	pinned, err := create("pinned")
+	require.NoError(t, err)
+	key := agent.Namespace + "/" + agent.Name
+	waitFor(t, func() bool { return states.GetKey(key) != nil && states.GetKey(key).Target != nil })
+
+	marked := agent.DeepCopy()
+	marked.Spec.Template.Inline.Tools[0].MCP.RequireApproval = true
+	agents.UpdateObject(marked)
+	waitFor(t, func() bool { return states.GetKey(key).withdrawsRevision() })
+	require.NoError(t, reconciler.reconcileAgent(ctx, key))
+	_, err = create("after")
+	require.ErrorIs(t, err, database.ErrNotFound)
+	existing, err := store.GetSessionByID(ctx, pinned.Id)
+	require.NoError(t, err)
+	require.Equal(t, "r1", existing.PreparedRevision, "a running Session keeps its revision")
+
+	status := statusForAgent(*states.GetKey(key), 2, "r1")
+	require.Empty(t, status.LatestSuccessfulRevision)
+	for _, condition := range status.Conditions {
+		switch condition.Type {
+		case kagentv1alpha3.AgentConditionCompatible:
+			require.Equal(t, metav1.ConditionFalse, condition.Status)
+			require.Equal(t, "UndeclaredByHarness", condition.Reason)
+			require.Contains(t, condition.Message, `RemoteMCPServer "payments" with requireApproval`)
+		case kagentv1alpha3.AgentConditionReady:
+			require.Equal(t, metav1.ConditionFalse, condition.Status)
+		}
+	}
+
+	// A Harness that is gone declares nothing, and does not bring r1 back.
+	harnesses.DeleteObject(key[:len("team-a/")] + runner.Name)
+	waitFor(t, func() bool { return states.GetKey(key).CompilationFailure.Reason == "ReferenceResolutionFailed" })
+	require.True(t, states.GetKey(key).withdrawsRevision())
+
+	declaring := runner.DeepCopy()
+	declaring.Annotations = map[string]string{translator.ApprovalDeclaration: "true"}
+	harnesses.UpdateObject(declaring)
+	waitFor(t, func() bool { return states.GetKey(key).Target != nil })
+	require.False(t, states.GetKey(key).withdrawsRevision())
+}
+
 func reconciliationTestCard(name string) *a2apb.AgentCard {
 	return &a2apb.AgentCard{
 		Name: name, Version: "v1", Capabilities: &a2apb.AgentCapabilities{},

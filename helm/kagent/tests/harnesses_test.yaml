@@ -40,6 +40,9 @@ tests:
       - exists:
           path: spec.claude
         documentIndex: 2
+      - equal:
+          path: metadata.annotations["harnesses.holos.run/approval"]
+          value: "true"
 
   - it: should run on the chart worker pool with the default snapshot location and built-in image
     set:

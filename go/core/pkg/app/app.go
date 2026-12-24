@@ -11,6 +11,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -54,6 +55,7 @@ import (
 	"github.com/kagent-dev/kagent/go/core/internal/grpcserver"
 	authimpl "github.com/kagent-dev/kagent/go/core/internal/httpserver/auth"
 	"github.com/kagent-dev/kagent/go/core/internal/mcp"
+	"github.com/kagent-dev/kagent/go/core/internal/namespacefile"
 	"github.com/kagent-dev/kagent/go/core/internal/runtimeauth"
 	"github.com/kagent-dev/kagent/go/core/internal/service/agentidentity"
 	"github.com/kagent-dev/kagent/go/core/internal/service/bootstrap"
@@ -96,6 +98,10 @@ type Options struct {
 	Authorizer auth.CollectionAuthorizer
 	// AnthropicSelfHostedSandboxes enables the bundled Anthropic launcher. Nil leaves it disabled.
 	AnthropicSelfHostedSandboxes *AnthropicSelfHostedSandboxesConfig
+	// NamespacesFile names a file of namespaces that the controller also watches,
+	// which it follows while it runs. It needs kubernetes.watchNamespaces, since
+	// a controller that watches every namespace has none to add.
+	NamespacesFile string
 	// SetupWithManager registers additional controllers and scheme types on
 	// core's manager. It runs after the manager exists and before it starts, so
 	// a scheme added here is in place before any cache is built. Returning an
@@ -271,6 +277,19 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 	utilruntime.Must(kagentv1alpha3.AddToScheme(managerScheme))
 	utilruntime.Must(atev1.AddToScheme(managerScheme))
 	watchNamespaces := cfg.GetKubernetes().GetWatchNamespaces()
+	var live *controller.LiveNamespaces
+	if opts.NamespacesFile != "" {
+		if len(watchNamespaces) == 0 {
+			return errors.New("a namespaces file needs kubernetes.watchNamespaces")
+		}
+		added, err := namespacefile.Open(opts.NamespacesFile, namespacesFileInterval)
+		if err != nil {
+			return err
+		}
+		live = controller.NewLiveNamespaces(func(ctx context.Context) []string {
+			return append(added.Names(ctx), watchNamespaces...)
+		})
+	}
 	managerClientOptions := client.Options{}
 	managerCacheOptions := cache.Options{DefaultNamespaces: namespaceCache(watchNamespaces)}
 	if len(watchNamespaces) > 0 {
@@ -294,7 +313,7 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 		// Finish bounded provisioning and metadata writes before releasing leadership.
 		gracefulShutdownTimeout = new(150 * time.Second)
 	}
-	manager, err := ctrl.NewManager(kubeConfig, ctrl.Options{
+	managerOptions := ctrl.Options{
 		Scheme:                  managerScheme,
 		Cache:                   managerCacheOptions,
 		Client:                  managerClientOptions,
@@ -303,11 +322,20 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 		LeaderElectionID:        "0e9f6799.kagent.dev",
 		LeaderElectionNamespace: cfg.GetKubernetes().GetNamespace(),
 		GracefulShutdownTimeout: gracefulShutdownTimeout,
-	})
+	}
+	if live != nil {
+		managerOptions.NewClient = liveClient(live.Loaded)
+	}
+	manager, err := ctrl.NewManager(kubeConfig, managerOptions)
 	if err != nil {
 		return fmt.Errorf("create controller manager: %w", err)
 	}
-	runtime, err := controller.NewRuntime(kubeConfig, watchNamespaces, ctx.Done(), cfg.GetRuntimeDefaults(), cfg.GetHarnessImages())
+	var runtime *controller.Runtime
+	if live != nil {
+		runtime, err = controller.NewLiveRuntime(kubeConfig, live, ctx.Done(), cfg.GetRuntimeDefaults(), cfg.GetHarnessImages())
+	} else {
+		runtime, err = controller.NewRuntime(kubeConfig, watchNamespaces, ctx.Done(), cfg.GetRuntimeDefaults(), cfg.GetHarnessImages())
+	}
 	if err != nil {
 		return err
 	}
@@ -350,7 +378,15 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 	}
 	mcpClient := toolservice.NewRuntimeMCPClient(manager.GetClient())
 	remoteMCPDiscovery := remotemcpcontroller.New(manager.GetClient(), mcpClient, store)
-	if err := remoteMCPDiscovery.SetupWithManager(manager); err != nil {
+	if live != nil {
+		err = remoteMCPDiscovery.SetupWithInputs(manager, remotemcpcontroller.Inputs{
+			RemoteMCPServers: runtime.Collections.RemoteMCPServers,
+			ConfigMaps:       runtime.Collections.ConfigMaps, Secrets: runtime.Collections.Secrets,
+		})
+	} else {
+		err = remoteMCPDiscovery.SetupWithManager(manager)
+	}
+	if err != nil {
 		return fmt.Errorf("set up RemoteMCPServer discovery: %w", err)
 	}
 
@@ -369,6 +405,9 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 	tools := toolservice.NewService(manager.GetClient(), store, authorizer, resourceNamespace, mcpClient)
 	prompts := prompttemplateservice.NewService(manager.GetClient(), authorizer)
 	system := systemservice.NewService(manager.GetClient(), watchNamespaces, authorizer, actors)
+	if live != nil {
+		system.FollowNamespaces(live.Loaded)
+	}
 	memory := memoryservice.NewService(store, authorizer)
 	quiescenceWake := make(chan struct{}, 1)
 	pushWake := make(chan struct{}, 1)

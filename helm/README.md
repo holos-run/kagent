@@ -498,6 +498,12 @@ key grants namespaces to groups. In `trusted-proxy` mode it requires
 the tokens whose groups it trusts. See
 [group namespace authorization](../docs/architecture/group-namespace-authorization.md).
 
+`controller.namespacesConfigMap` names a ConfigMap whose `namespaces.yaml` key
+lists more namespaces for the controller to watch, with the groups of each. The
+controller follows it without a restart, and the chart creates no RBAC in those
+namespaces. See
+[namespaces added while the controller runs](../docs/architecture/group-namespace-authorization.md#namespaces-added-while-the-controller-runs).
+
 ## Upgrading
 
 When upgrading, make sure to upgrade both charts:

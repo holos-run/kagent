@@ -38,6 +38,7 @@ type Service struct {
 	observedNamespaces []string
 	authorizer         auth.CollectionAuthorizer
 	ateClient          ATEClient
+	followed           func() []string
 }
 
 // namespaceResource names Namespaces in collection scopes.
@@ -60,6 +61,18 @@ func NewService(
 		authorizer:         authorizer,
 		ateClient:          ateClient,
 	}
+}
+
+// FollowNamespaces makes the service ask for the watched namespaces at each call,
+// for a controller whose namespaces change while it runs.
+func (s *Service) FollowNamespaces(namespaces func() []string) { s.followed = namespaces }
+
+// observed returns the watched namespaces in sorted order. None means all.
+func (s *Service) observed() []string {
+	if s.followed != nil {
+		return s.followed()
+	}
+	return s.observedNamespaces
 }
 
 func (s *Service) GetVersion() Version {
@@ -106,7 +119,8 @@ func (s *Service) ListNamespaces(ctx context.Context) ([]Namespace, error) {
 }
 
 func (s *Service) listNamespaces(ctx context.Context) ([]Namespace, error) {
-	if len(s.observedNamespaces) == 0 {
+	observed := s.observed()
+	if len(observed) == 0 {
 		namespaceList := &corev1.NamespaceList{}
 		if err := s.kubeClient.List(ctx, namespaceList); err != nil {
 			return nil, serviceerrors.NewInternal("Failed to list namespaces", err)
@@ -120,12 +134,12 @@ func (s *Service) listNamespaces(ctx context.Context) ([]Namespace, error) {
 		return namespaces, nil
 	}
 
-	namespaces := make([]Namespace, 0, len(s.observedNamespaces))
-	for _, observedNamespace := range s.observedNamespaces {
+	namespaces := make([]Namespace, 0, len(observed))
+	for _, observedNamespace := range observed {
 		namespace := &corev1.Namespace{}
 		if err := s.kubeClient.Get(ctx, client.ObjectKey{Name: observedNamespace}, namespace); err != nil {
 			if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-				namespaces = namespacesFromNames(s.observedNamespaces)
+				namespaces = namespacesFromNames(observed)
 				break
 			}
 			if apierrors.IsNotFound(err) {

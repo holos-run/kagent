@@ -34,6 +34,7 @@ import (
 	claudetranslator "github.com/kagent-dev/kagent/go/core/internal/translator/claude"
 	codextranslator "github.com/kagent-dev/kagent/go/core/internal/translator/codex"
 	kagenttranslator "github.com/kagent-dev/kagent/go/core/internal/translator/kagent"
+	"github.com/kagent-dev/kagent/go/pkg/logging"
 )
 
 // AgentReconciliation is the complete desired and observed state for one
@@ -312,7 +313,15 @@ func (r *Reconciler) Start(ctx context.Context) error {
 		r.modelConfigStatuses.ShutDownEarly()
 		return nil
 	}
-	if err := r.enqueueDeletedAgents(ctx); err != nil {
+	if r.collections.live != nil {
+		// A namespace that loads later may have lost Agents before it did.
+		r.collections.live.onLoaded(func(namespace string) {
+			if err := r.enqueueDeletedAgents(ctx, namespace); err != nil {
+				logging.FromContext(ctx).ErrorContext(ctx, "failed to recover deleted Agents", "namespace", namespace, "error", err)
+			}
+		})
+	}
+	if err := r.enqueueDeletedAgents(ctx, ""); err != nil {
 		r.agents.ShutDownEarly()
 		r.agentStatuses.ShutDownEarly()
 		r.modelConfigStatuses.ShutDownEarly()
@@ -325,13 +334,15 @@ func (r *Reconciler) Start(ctx context.Context) error {
 	return nil
 }
 
-func (r *Reconciler) enqueueDeletedAgents(ctx context.Context) error {
+// enqueueDeletedAgents enqueues the Agents of the store that are gone from the
+// cluster, in one namespace, or in every watched one if namespace is empty.
+func (r *Reconciler) enqueueDeletedAgents(ctx context.Context, namespace string) error {
 	sources, err := r.store.ListAgentEgressSources(ctx)
 	if err != nil {
 		return fmt.Errorf("recover deleted Agents: %w", err)
 	}
 	for _, source := range sources {
-		if len(r.collections.watchNamespaces) != 0 && !slices.Contains(r.collections.watchNamespaces, source.Namespace) {
+		if (namespace != "" && source.Namespace != namespace) || !r.collections.watchesNamespace(source.Namespace) {
 			continue
 		}
 		key := source.Namespace + "/" + source.Name

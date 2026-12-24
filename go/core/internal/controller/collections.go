@@ -17,7 +17,8 @@ import (
 
 // Collections contains shared Kubernetes inputs and compiled Agent state.
 type Collections struct {
-	watchNamespaces          []string
+	watches                  func(namespace string) bool
+	live                     *LiveNamespaces
 	EgressPolicies           krt.Collection[*kagentv1alpha3.EgressPolicy]
 	SandboxTemplates         krt.Collection[*kagentv1alpha3.SandboxTemplate]
 	Agents                   krt.Collection[*kagentv1alpha3.Agent]
@@ -49,42 +50,78 @@ func (p AgentRuntimeObservation) ResourceName() string {
 	return p.Namespace + "/" + p.AgentName
 }
 
+// watchesNamespace reports whether the graph has the objects of the namespace.
+// Collections without a list of namespaces have every one.
+func (c Collections) watchesNamespace(namespace string) bool {
+	return c.watches == nil || c.watches(namespace)
+}
+
+// inputCollections are the Kubernetes objects that the graph reads.
+type inputCollections struct {
+	egressPolicies   krt.Collection[*kagentv1alpha3.EgressPolicy]
+	sandboxTemplates krt.Collection[*kagentv1alpha3.SandboxTemplate]
+	agents           krt.Collection[*kagentv1alpha3.Agent]
+	agentTemplates   krt.Collection[*kagentv1alpha3.AgentTemplate]
+	harnesses        krt.Collection[*kagentv1alpha3.Harness]
+	modelConfigs     krt.Collection[*kagentv1alpha3.ModelConfig]
+	remoteMCPServers krt.Collection[*kagentv1alpha3.RemoteMCPServer]
+	configMaps       krt.Collection[*corev1.ConfigMap]
+	secrets          krt.Collection[*corev1.Secret]
+	workerPools      krt.Collection[*atev1.WorkerPool]
+}
+
 // NewCollections creates the complete read-only input graph. An empty
 // watchNamespaces list watches all namespaces.
 func NewCollections(client kube.Client, watchNamespaces []string, opts krt.OptionsBuilder, settings *configv1.RuntimeDefaultsConfig, images *configv1.HarnessImagesConfig) Collections {
-	egressPolicies := typedCollection[*kagentv1alpha3.EgressPolicy](client, watchNamespaces, "EgressPolicies", opts)
-	sandboxTemplates := typedCollection[*kagentv1alpha3.SandboxTemplate](client, watchNamespaces, "SandboxTemplates", opts)
-	agents := typedCollection[*kagentv1alpha3.Agent](client, watchNamespaces, "Agents", opts)
-	agentTemplates := typedCollection[*kagentv1alpha3.AgentTemplate](client, watchNamespaces, "AgentTemplates", opts)
-	harnesses := typedCollection[*kagentv1alpha3.Harness](client, watchNamespaces, "Harnesses", opts)
-	modelConfigs := typedCollection[*kagentv1alpha3.ModelConfig](client, watchNamespaces, "ModelConfigs", opts)
-	remoteMCPServers := typedCollection[*kagentv1alpha3.RemoteMCPServer](client, watchNamespaces, "RemoteMCPServers", opts)
-	configMaps := typedCollection[*corev1.ConfigMap](client, watchNamespaces, "ConfigMaps", opts)
-	secrets := typedCollection[*corev1.Secret](client, watchNamespaces, "Secrets", opts)
-	workerPools := typedCollection[*atev1.WorkerPool](client, watchNamespaces, "WorkerPools", opts)
-	agentRuntimeObservations := krt.NewStaticCollection[AgentRuntimeObservation](nil, nil, opts.WithName("AgentRuntimeObservations")...)
-	modelConfigStatuses, resolvedModelConfigs := newModelConfigReconciliations(modelConfigs, configMaps, secrets, opts)
-	compilerCollections := translator.Collections{
-		EgressPolicies: egressPolicies,
-		Harnesses:      harnesses, AgentTemplates: agentTemplates, ResolvedModelConfigs: resolvedModelConfigs, RemoteMCPServers: remoteMCPServers,
-		ConfigMaps: configMaps, Secrets: secrets, WorkerPools: workerPools,
+	collections := newCollections(client, inputCollections{
+		egressPolicies:   typedCollection[*kagentv1alpha3.EgressPolicy](client, watchNamespaces, "EgressPolicies", opts),
+		sandboxTemplates: typedCollection[*kagentv1alpha3.SandboxTemplate](client, watchNamespaces, "SandboxTemplates", opts),
+		agents:           typedCollection[*kagentv1alpha3.Agent](client, watchNamespaces, "Agents", opts),
+		agentTemplates:   typedCollection[*kagentv1alpha3.AgentTemplate](client, watchNamespaces, "AgentTemplates", opts),
+		harnesses:        typedCollection[*kagentv1alpha3.Harness](client, watchNamespaces, "Harnesses", opts),
+		modelConfigs:     typedCollection[*kagentv1alpha3.ModelConfig](client, watchNamespaces, "ModelConfigs", opts),
+		remoteMCPServers: typedCollection[*kagentv1alpha3.RemoteMCPServer](client, watchNamespaces, "RemoteMCPServers", opts),
+		configMaps:       typedCollection[*corev1.ConfigMap](client, watchNamespaces, "ConfigMaps", opts),
+		secrets:          typedCollection[*corev1.Secret](client, watchNamespaces, "Secrets", opts),
+		workerPools:      typedCollection[*atev1.WorkerPool](client, watchNamespaces, "WorkerPools", opts),
+	}, opts, settings, images)
+	namespaces := slices.Clone(watchNamespaces)
+	collections.watches = func(namespace string) bool {
+		return len(namespaces) == 0 || slices.Contains(namespaces, namespace)
 	}
-	compilerCollections.Namespaces = newReferenceNamespaces(client, agents, compilerCollections, opts)
-	reconciliations := newAgentReconciliations(agents, compilerCollections, agentRuntimeObservations, opts, settings, images)
-	statuses := newAgentStatuses(agents, reconciliations, opts)
+	return collections
+}
+
+// newLiveCollections creates the graph over a list of namespaces that changes.
+func newLiveCollections(client kube.Client, live *LiveNamespaces, opts krt.OptionsBuilder, settings *configv1.RuntimeDefaultsConfig, images *configv1.HarnessImagesConfig) Collections {
+	collections := newCollections(client, live.collections(opts), opts, settings, images)
+	collections.watches, collections.live = live.watches, live
+	return collections
+}
+
+func newCollections(client kube.Client, inputs inputCollections, opts krt.OptionsBuilder, settings *configv1.RuntimeDefaultsConfig, images *configv1.HarnessImagesConfig) Collections {
+	agentRuntimeObservations := krt.NewStaticCollection[AgentRuntimeObservation](nil, nil, opts.WithName("AgentRuntimeObservations")...)
+	modelConfigStatuses, resolvedModelConfigs := newModelConfigReconciliations(inputs.modelConfigs, inputs.configMaps, inputs.secrets, opts)
+	compilerCollections := translator.Collections{
+		EgressPolicies: inputs.egressPolicies,
+		Harnesses:      inputs.harnesses, AgentTemplates: inputs.agentTemplates, ResolvedModelConfigs: resolvedModelConfigs, RemoteMCPServers: inputs.remoteMCPServers,
+		ConfigMaps: inputs.configMaps, Secrets: inputs.secrets, WorkerPools: inputs.workerPools,
+	}
+	compilerCollections.Namespaces = newReferenceNamespaces(client, inputs.agents, compilerCollections, opts)
+	reconciliations := newAgentReconciliations(inputs.agents, compilerCollections, agentRuntimeObservations, opts, settings, images)
+	statuses := newAgentStatuses(inputs.agents, reconciliations, opts)
 
 	return Collections{
-		watchNamespaces:          slices.Clone(watchNamespaces),
-		EgressPolicies:           egressPolicies,
-		SandboxTemplates:         sandboxTemplates,
-		Agents:                   agents,
-		AgentTemplates:           agentTemplates,
-		Harnesses:                harnesses,
-		ModelConfigs:             modelConfigs,
-		RemoteMCPServers:         remoteMCPServers,
-		ConfigMaps:               configMaps,
-		Secrets:                  secrets,
-		WorkerPools:              workerPools,
+		EgressPolicies:           inputs.egressPolicies,
+		SandboxTemplates:         inputs.sandboxTemplates,
+		Agents:                   inputs.agents,
+		AgentTemplates:           inputs.agentTemplates,
+		Harnesses:                inputs.harnesses,
+		ModelConfigs:             inputs.modelConfigs,
+		RemoteMCPServers:         inputs.remoteMCPServers,
+		ConfigMaps:               inputs.configMaps,
+		Secrets:                  inputs.secrets,
+		WorkerPools:              inputs.workerPools,
 		AgentRuntimeObservations: agentRuntimeObservations,
 		Reconciliations:          reconciliations,
 		ModelConfigStatuses:      modelConfigStatuses,

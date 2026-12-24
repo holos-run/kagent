@@ -22,20 +22,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"time"
 
+	"istio.io/istio/pkg/kube/krt"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/kagent-dev/kagent/go/api/v1alpha3"
 	"github.com/kagent-dev/kagent/go/core/internal/controller/toolcatalog"
@@ -61,10 +66,21 @@ type Reconciler struct {
 	client     client.Client
 	discoverer ToolDiscoverer
 	catalog    *toolcatalog.Publisher
+	// servers lists the servers of a namespace, to find those that use an object.
+	servers func(ctx context.Context, namespace string) ([]*v1alpha3.RemoteMCPServer, error)
+}
+
+// Inputs are the objects that discovery reads.
+type Inputs struct {
+	RemoteMCPServers krt.Collection[*v1alpha3.RemoteMCPServer]
+	ConfigMaps       krt.Collection[*corev1.ConfigMap]
+	Secrets          krt.Collection[*corev1.Secret]
 }
 
 func New(client client.Client, discoverer ToolDiscoverer, catalog toolcatalog.Store) *Reconciler {
-	return &Reconciler{client: client, discoverer: discoverer, catalog: toolcatalog.NewPublisher(catalog)}
+	r := &Reconciler{client: client, discoverer: discoverer, catalog: toolcatalog.NewPublisher(catalog)}
+	r.servers = r.listServers
+	return r
 }
 
 func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
@@ -77,6 +93,36 @@ func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 		))).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.requestsForDependency)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.requestsForDependency)).
+		Complete(r)
+}
+
+// SetupWithInputs follows collections in place of the manager's cache, whose
+// namespaces are fixed when the controller starts.
+func (r *Reconciler) SetupWithInputs(manager ctrl.Manager, inputs Inputs) error {
+	r.servers = func(_ context.Context, namespace string) ([]*v1alpha3.RemoteMCPServer, error) {
+		return slices.DeleteFunc(inputs.RemoteMCPServers.List(), func(server *v1alpha3.RemoteMCPServer) bool {
+			return server.Namespace != namespace
+		}), nil
+	}
+	return ctrl.NewControllerManagedBy(manager).
+		Named("remotemcpserver").
+		WatchesRawSource(source.Func(func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+			inputs.RemoteMCPServers.Register(func(event krt.Event[*v1alpha3.RemoteMCPServer]) {
+				if event.Old != nil && event.New != nil && (*event.Old).UID == (*event.New).UID &&
+					(*event.Old).Generation == (*event.New).Generation && maps.Equal((*event.Old).Labels, (*event.New).Labels) {
+					return
+				}
+				queue.Add(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(event.Latest())})
+			})
+			enqueue := func(object client.Object) {
+				for _, request := range r.requestsForDependency(ctx, object) {
+					queue.Add(request)
+				}
+			}
+			inputs.ConfigMaps.Register(func(event krt.Event[*corev1.ConfigMap]) { enqueue(event.Latest()) })
+			inputs.Secrets.Register(func(event krt.Event[*corev1.Secret]) { enqueue(event.Latest()) })
+			return nil
+		})).
 		Complete(r)
 }
 
@@ -185,13 +231,12 @@ func (r *Reconciler) updateStatus(
 }
 
 func (r *Reconciler) requestsForDependency(ctx context.Context, object client.Object) []reconcile.Request {
-	servers := &v1alpha3.RemoteMCPServerList{}
-	if err := r.client.List(ctx, servers, client.InNamespace(object.GetNamespace())); err != nil {
+	servers, err := r.servers(ctx, object.GetNamespace())
+	if err != nil {
 		return nil
 	}
 	requests := make([]reconcile.Request, 0)
-	for i := range servers.Items {
-		server := &servers.Items[i]
+	for _, server := range servers {
 		if referencesDependency(server, object) {
 			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
 				Namespace: server.Namespace, Name: server.Name,
@@ -199,6 +244,18 @@ func (r *Reconciler) requestsForDependency(ctx context.Context, object client.Ob
 		}
 	}
 	return requests
+}
+
+func (r *Reconciler) listServers(ctx context.Context, namespace string) ([]*v1alpha3.RemoteMCPServer, error) {
+	list := &v1alpha3.RemoteMCPServerList{}
+	if err := r.client.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	servers := make([]*v1alpha3.RemoteMCPServer, 0, len(list.Items))
+	for i := range list.Items {
+		servers = append(servers, &list.Items[i])
+	}
+	return servers, nil
 }
 
 func referencesDependency(server *v1alpha3.RemoteMCPServer, object client.Object) bool {

@@ -72,6 +72,18 @@ func parsePolicy(data []byte) (*policy, error) {
 	return p, nil
 }
 
+// with returns the policy with each of namespaces also granted to its groups.
+func (p *policy) with(namespaces map[string][]string) *policy {
+	merged := *p
+	merged.Namespaces = make(map[string][]string, len(p.Namespaces)+len(namespaces))
+	for _, grants := range []map[string][]string{p.Namespaces, namespaces} {
+		for namespace, groups := range grants {
+			merged.Namespaces[namespace] = slices.Concat(merged.Namespaces[namespace], groups)
+		}
+	}
+	return &merged
+}
+
 func validateGroups(groups []string) error {
 	if slices.Contains(groups, "") {
 		return fmt.Errorf("group names must not be empty")

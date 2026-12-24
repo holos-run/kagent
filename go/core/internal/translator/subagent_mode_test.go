@@ -78,6 +78,7 @@ func TestCompileAgentRejectsAsToolSubAgent(t *testing.T) {
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
 			harness := modeHarness("kagent")
+			harness.Annotations = map[string]string{translator.ApprovalDeclaration: "true"}
 			root, reviewer, drafter := modeTemplates(scenario.mode, scenario.requireApproval)
 
 			_, err := compiler(t, modelConfig(), reviewer, drafter, harness, servers).CompileAgent(t.Context(), inlineAgent(harness, root))

@@ -88,12 +88,18 @@ func (r AgentReconciliation) desiredRevision() string {
 	return r.Target.RevisionID.String()
 }
 
+func (r AgentReconciliation) withdrawsRevision() bool {
+	return r.CompilationFailure != nil && r.CompilationFailure.WithdrawRevision
+}
+
 // ReconciliationFailure identifies the condition stage blocked by an Agent.
 type ReconciliationFailure struct {
 	Condition string
 	Reason    string
 	Message   string
 	Retryable bool
+	// WithdrawRevision keeps new Sessions off the last good revision too.
+	WithdrawRevision bool
 }
 
 func newAgentReconciliations(
@@ -167,8 +173,14 @@ func compileAgentTarget(ctx krt.HandlerContext, collections translator.Collectio
 func compilationFailure(err error) *ReconciliationFailure {
 	condition, reason := kagentv1alpha3.AgentConditionResolvedRefs, "ReferenceResolutionFailed"
 	var validation *translator.ValidationError
+	var undeclared *translator.UndeclaredHarnessError
 	var missingPool *translator.WorkerPoolNotFoundError
 	switch {
+	case errors.As(err, &undeclared):
+		if !undeclared.Missing {
+			condition, reason = kagentv1alpha3.AgentConditionCompatible, "UndeclaredByHarness"
+		}
+		return &ReconciliationFailure{Condition: condition, Reason: reason, Message: err.Error(), WithdrawRevision: true}
 	case errors.Is(err, translator.ErrInvalidKind):
 		reason = "InvalidKind"
 	case errors.As(err, &validation):
@@ -259,6 +271,7 @@ func newReconciler(
 			event.Old.desiredRevision() == event.New.desiredRevision() &&
 			reflect.DeepEqual(event.Old.EgressGrant, event.New.EgressGrant) &&
 			reflect.DeepEqual(event.Old.EgressIssues, event.New.EgressIssues) &&
+			event.Old.withdrawsRevision() == event.New.withdrawsRevision() &&
 			event.Old.EgressConflict == event.New.EgressConflict && event.Old.Agent.DeletionTimestamp.Equal(event.New.Agent.DeletionTimestamp) {
 			return
 		}
@@ -386,12 +399,14 @@ func (r *Reconciler) reconcileAgent(ctx context.Context, key string) error {
 	definition := database.AgentDefinition{
 		Namespace: state.Agent.Namespace, AgentName: state.Agent.Name,
 		AgentUID: string(state.Agent.UID), DesiredRevision: state.desiredRevision(), EgressGrant: grants,
+		WithdrawLatest: state.withdrawsRevision(),
 	}
 
 	// Store the desired edge before creating compute so a concurrent collector
 	// cannot mistake the revision for abandoned state. Unresolved inputs clear
 	// the old desired edge without inventing a runtime revision;
-	// the upsert preserves the current UID's last-good runtime in either case.
+	// the upsert preserves the current UID's last-good runtime in either case,
+	// unless the failure withdraws it.
 	if err := r.store.UpsertAgentDefinition(ctx, definition); err != nil {
 		return r.observePreparationError(*state, fmt.Errorf("store Agent %s: %w", key, err))
 	}

@@ -19,7 +19,7 @@ import (
 
 // UpsertAgentDefinition records the desired runtime revision for a
 // Kubernetes Agent identity. Updating an existing definition revives it if retired and
-// preserves its latest successful revision. It atomically retires older identities
+// preserves its latest successful revision unless WithdrawLatest. It atomically retires older identities
 // at the same names and rejects revisions whose deletion has started. Grants
 // are canonicalized before writing; errors may include an uncertain commit outcome.
 func (c *Client) UpsertAgentDefinition(ctx context.Context, definition AgentDefinition) error {
@@ -37,8 +37,9 @@ func (c *Client) UpsertAgentDefinition(ctx context.Context, definition AgentDefi
 			ON CONFLICT (namespace, agent_uid) DO UPDATE SET
 			    agent_name = EXCLUDED.agent_name, desired_revision = EXCLUDED.desired_revision,
 			    grant_destinations = EXCLUDED.grant_destinations, grant_credentials = EXCLUDED.grant_credentials,
+			    latest_successful_revision = CASE WHEN $7 THEN NULL ELSE agent_definition.latest_successful_revision END,
 			    retired_at = NULL, updated_at = NOW()
-		`, definition.Namespace, definition.AgentName, definition.AgentUID, definition.DesiredRevision, grants.Destinations, grants.Credentials); err != nil {
+		`, definition.Namespace, definition.AgentName, definition.AgentUID, definition.DesiredRevision, grants.Destinations, grants.Credentials, definition.WithdrawLatest); err != nil {
 			return err
 		}
 

@@ -58,6 +58,9 @@ type AgentDefinition struct {
 	EgressGrant egress.Access
 	// DesiredRevision is a compiled runtime digest, or empty while inputs are unresolved.
 	DesiredRevision string
+	// WithdrawLatest clears the latest successful revision, so no new Session
+	// starts until a revision is ready again. Sessions keep the one they pinned.
+	WithdrawLatest bool
 }
 
 type RuntimeRevision struct {

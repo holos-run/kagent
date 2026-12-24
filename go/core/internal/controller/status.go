@@ -44,6 +44,9 @@ func statusForAgent(state AgentReconciliation, generation int64, latestSuccessfu
 		if failure.Condition == kagentv1alpha3.AgentConditionReady {
 			setAgentCondition(&status, generation, kagentv1alpha3.AgentConditionCompatible, metav1.ConditionTrue, "Compatible", "Resolved configuration is compatible with the Harness")
 		}
+		if failure.WithdrawRevision {
+			status.LatestSuccessfulRevision = ""
+		}
 		setAgentFailure(&status, generation, failure)
 		return status
 	}

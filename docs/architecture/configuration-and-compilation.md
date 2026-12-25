@@ -137,6 +137,25 @@ kagent believes the annotation and does not test the image. Use admission policy
 to decide who may write annotations of `harnesses.holos.run`. The default
 Harnesses of the chart declare approval, and all but Claude's declare the tool list.
 
+### One address for an approval
+
+An approval holds for one binding, but an MCP server can be bound more than once. An
+Agent does not compile when a tool that waits for a person in one binding could run
+without one through another, in its own template or in a subagent's:
+
+- Two `RemoteMCPServer` objects have the same address, and only one of them is bound
+  with `requireApproval`. Bind one of the two, or set `requireApproval` on both.
+- One `RemoteMCPServer` is bound with `requireApproval` and without it, and a tool is
+  in both bindings. A binding with no list holds every tool of the server. Give each
+  binding a list, with no tool in both.
+
+The Agent reports `Compatible=False` with the reason `ApprovalPassedBy`, and its latest
+successful revision is withdrawn, as for an undeclared setting.
+
+kagent compares the scheme, the host, the port and the path. Each name of a Service in
+the cluster counts as the same host. kagent does not look behind an address, so two
+names that lead to one server, such as a Service and a proxy before it, are not found.
+
 ### Harness images and workload overrides
 
 For built-in kagent, Claude, and Codex Harnesses, the whole `workload` block is

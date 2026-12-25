@@ -125,6 +125,9 @@ func (c *Compiler) CompileAgent(ctx context.Context, agent *v1alpha3.Agent) (*Co
 	if err := c.checkDeclarations(harnessKey, ptr.Deref(foundHarness, nil), template); err != nil {
 		return nil, err
 	}
+	if err := c.checkSharedAddresses(template); err != nil {
+		return nil, err
+	}
 	if foundHarness == nil {
 		return nil, fmt.Errorf("resolve Harness %q: not found", harnessKey)
 	}

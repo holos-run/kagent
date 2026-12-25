@@ -23,12 +23,13 @@ import (
 //
 //	namespaces:
 //	  team-a: ["/projects/team-a/roles/owner", "/projects/team-a/roles/editor"]
-//	  team-b: []
+//	  team-b: {change: ["/projects/team-b/roles/owner"], use: ["/projects/team-b/roles/viewer"]}
+//	  team-c: []
 //
 // It has no field for admin groups, so its writer cannot grant more than the
 // namespaces that it adds.
 type content struct {
-	Namespaces map[string][]string `json:"namespaces,omitempty"`
+	Namespaces map[string]Grants `json:"namespaces,omitempty"`
 }
 
 // File is a file of namespaces that is read again when it changes.
@@ -37,7 +38,7 @@ type File struct {
 	interval time.Duration
 
 	mu         sync.Mutex
-	namespaces map[string][]string
+	namespaces map[string]Grants
 	revision   int
 	checked    time.Time
 	modTime    time.Time
@@ -59,7 +60,7 @@ func Open(path string, interval time.Duration) (*File, error) {
 
 // Namespaces returns each namespace with its groups, and a revision that changes
 // with them. The caller must not change the map.
-func (f *File) Namespaces(ctx context.Context) (map[string][]string, int) {
+func (f *File) Namespaces(ctx context.Context) (map[string]Grants, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if now := time.Now(); now.Sub(f.checked) >= f.interval {
@@ -108,17 +109,17 @@ func (f *File) read() error {
 	return nil
 }
 
-func parse(data []byte) (map[string][]string, error) {
+func parse(data []byte) (map[string]Grants, error) {
 	c := content{}
 	if err := yaml.UnmarshalStrict(data, &c); err != nil {
 		return nil, err
 	}
-	for namespace, groups := range c.Namespaces {
+	for namespace, grants := range c.Namespaces {
 		if problems := utilvalidation.IsDNS1123Label(namespace); len(problems) > 0 {
 			return nil, fmt.Errorf("namespace %q: %s", namespace, strings.Join(problems, "; "))
 		}
-		if slices.Contains(groups, "") {
-			return nil, fmt.Errorf("namespace %q: group names must not be empty", namespace)
+		if err := grants.Validate(); err != nil {
+			return nil, fmt.Errorf("namespace %q: %w", namespace, err)
 		}
 	}
 	return c.Namespaces, nil

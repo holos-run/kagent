@@ -259,7 +259,7 @@ controller:
       caKey: ca.crt
   # -- Optional ConfigMap, in the release namespace, that another program writes
   # and whose `namespaces.yaml` key lists more namespaces to watch, each with the
-  # groups that may act in it. The controller adds and removes them while it
+  # groups that may change its agents and those that may only use them. The controller adds and removes them while it
   # runs. The chart creates no RBAC in them: their writer makes the RoleBinding
   # before it adds a namespace, and one without it holds up only itself. The
   # ConfigMap may be absent. It requires a list of namespaces to watch, such as

@@ -17,12 +17,25 @@ groupsClaim: groups
 # Groups that may take every action everywhere.
 adminGroups:
   - /platform/owners
-# Groups that may take every action in each namespace.
+# Groups granted each namespace.
 namespaces:
+  # A list: these groups may take every action in the namespace.
   team-a:
     - /projects/team-a/roles/owner
     - /projects/team-a/roles/editor
+  # Two lists: the second names groups that may use agents and change nothing.
+  team-b:
+    change:
+      - /projects/team-b/roles/owner
+      - /projects/team-b/roles/editor
+    use:
+      - /projects/team-b/roles/viewer
 ```
+
+A plain list means the same as `change` alone, so a file written before `use`
+existed keeps its meaning. A group in `change` may also use agents, and does
+not need to be in both lists. A controller older than the two lists refuses a
+file that has them, so update the controller first.
 
 Unknown fields, empty group names, and invalid namespace names are errors.
 Group names match exactly, so write them as the token carries them: an OIDC
@@ -46,12 +59,38 @@ sign-in.
 | Caller | Namespaced resources | Own Sessions, Checkpoints, Sandboxes, Memory, ScheduledRuns | Other resources with no namespace |
 | --- | --- | --- | --- |
 | In an admin group | All | Allowed | Allowed |
-| In a group granted the namespace | Allowed | Allowed | Denied |
-| In a group granted another namespace | Denied | Allowed | Denied |
+| In a group that may change the namespace | Allowed | Allowed | Denied |
+| In a group that may only use the namespace | Use only | Use only | Denied |
+| In a group granted another namespace | Denied | As that group | Denied |
 | In no granted group | Denied | Denied | Denied |
 
-Every verb is treated alike, and `Scope` ignores the verb. A namespace missing
-from the policy, such as the controller's own, is open only to admin groups.
+A namespace missing from the policy, such as the controller's own, is open only
+to admin groups.
+
+### What use is
+
+Use is a fixed list in the authorizer. Every action that is not on it is a
+change, so an action that kagent gains later is closed to these groups until
+someone adds it to the list:
+
+- Read and list Agents, and the AgentTemplates and Harnesses that Agents are
+  made of.
+- Read and list the granted namespaces.
+- Create, read, list, and continue one's own Sessions. To continue includes to
+  rename, cancel, and revert a conversation, and to answer when a tool waits for
+  approval. Leave a group out of `use` if it must not approve tool calls.
+
+Everything else is refused: to create, update, or delete an Agent or another
+resource, to call a tool of a tool server directly, to read model
+configurations, to delete or share a conversation, to register a callback (an
+A2A push notification) for one, and to use Checkpoints, Sandboxes, Memory, and
+ScheduledRuns. An agent still uses its own tools and memory in a conversation.
+The UI does not hide these actions. They answer with a refusal.
+
+Checkpoints, Sandboxes, and Memory have no namespace that the authorizer sees. A
+caller who may change one namespace and only use another can therefore manage
+their own records of these kinds for both. A share link, a callback, and a
+ScheduledRun are checked with the Agent's namespace.
 
 Sessions and the other records in the middle column have no namespace of
 their own; the store keeps each creator's records apart. Creating a Session
@@ -59,7 +98,7 @@ requires the target Agent's namespace, and a stored Session is checked again
 with its Agent's namespace when it is read, continued, or listed, so a caller
 who loses a namespace loses its conversations there too. A share link grants
 its one conversation regardless. A ScheduledRun keeps running after its
-creator loses the namespace: the controller runs it as itself and holds no
+creator loses the namespace or may only use it: the controller runs it as itself and holds no
 groups for the creator. Delete the ScheduledRun to stop it.
 
 Listing the Sessions of every creator, and the Substrate system summary,
@@ -68,7 +107,8 @@ the namespaces it is granted.
 
 Collection listings are narrowed with an `ANY_OF` scope on the `namespace`
 attribute, holding the namespaces the caller's groups are granted. A caller
-granted none gets a `NONE` scope. Substrate actor inventory is located by
+granted none gets a `NONE` scope. For an action that is not use, the scope holds
+only the namespaces that the caller may change. Substrate actor inventory is located by
 atespace, which a namespace scope cannot describe, so only admin groups list it.
 Calls the controller makes for itself, such as scheduled runs, carry a
 `ControlPlaneSession` and are allowed.
@@ -109,10 +149,13 @@ namespaces:
   team-b:
     - /projects/team-b/roles/owner
   team-c: []
+  team-d:
+    change: [/projects/team-d/roles/owner]
+    use: [/projects/team-d/roles/viewer]
 ```
 
-Each key is a namespace to watch, and its value lists the groups that may take
-every action there, added to the policy file's grants. The file has no
+Each key is a namespace to watch, and its value is a list or the two lists, as in
+the policy file. The groups are added to the policy file's grants. The file has no
 `adminGroups`, so its writer cannot grant more than the namespaces it adds.
 Without a policy file the groups have no effect.
 

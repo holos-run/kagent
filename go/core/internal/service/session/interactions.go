@@ -175,6 +175,11 @@ func (s *InteractionService) PrepareSend(ctx context.Context, agent types.Namesp
 	if err != nil {
 		return nil, err
 	}
+	if pushConfig != nil {
+		if err := s.sessions.authorizePushConfig(ctx, agent.Namespace, req.Message.ContextID); err != nil {
+			return nil, interactionError(ctx, err)
+		}
+	}
 	session, err := s.resolveSend(ctx, agent, req)
 	if err != nil {
 		return nil, err

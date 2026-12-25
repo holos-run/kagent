@@ -68,7 +68,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (*apiv1.Sch
 	hash := sha256.Sum256(data)
 	existing, err := s.store.FindScheduledRunRequest(ctx, creator, request.RequestID, hash[:])
 	if err == nil {
-		if err := s.authorizeTarget(ctx, existing); err != nil {
+		if err := s.authorizeTarget(ctx, auth.VerbCreate, existing); err != nil {
 			return nil, err
 		}
 		return existing, nil
@@ -80,7 +80,7 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (*apiv1.Sch
 		Creator: creator, Config: config,
 		Agent: proto.CloneOf(request.Agent),
 	}
-	if err := s.authorizeTarget(ctx, schedule); err != nil {
+	if err := s.authorizeTarget(ctx, auth.VerbCreate, schedule); err != nil {
 		return nil, err
 	}
 	if err := s.validateTarget(ctx, schedule); err != nil {
@@ -132,7 +132,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, etag string, config 
 	if err != nil {
 		return nil, storeError(err)
 	}
-	if err := s.authorizeTarget(ctx, existing); err != nil {
+	if err := s.authorizeTarget(ctx, auth.VerbUpdate, existing); err != nil {
 		return nil, err
 	}
 	// Target readiness is checked by execution. A missing target must not prevent pausing.
@@ -158,7 +158,7 @@ func (s *Service) Trigger(ctx context.Context, id uuid.UUID, requestID string) (
 	if err != nil {
 		return nil, storeError(err)
 	}
-	if err := s.authorizeTarget(ctx, existing); err != nil {
+	if err := s.authorizeTarget(ctx, auth.VerbCreate, existing); err != nil {
 		return nil, err
 	}
 	result, err := s.store.TriggerScheduledRun(ctx, id, creator, requestID)
@@ -210,9 +210,16 @@ func (s *Service) authorize(ctx context.Context, verb auth.Verb, name string) (s
 	return principal.ID, nil
 }
 
-func (s *Service) authorizeTarget(ctx context.Context, schedule *apiv1.ScheduledRun) error {
+// authorizeTarget checks a schedule again with its Agent's namespace, so who may
+// schedule in one namespace may not do so in every namespace whose agents they use.
+func (s *Service) authorizeTarget(ctx context.Context, verb auth.Verb, schedule *apiv1.ScheduledRun) error {
 	session, _ := auth.AuthSessionFrom(ctx) // Each public operation authorizes before target access.
 	principal := session.Principal()
+	if err := s.authorizer.Check(ctx, principal, verb, auth.Resource{
+		Type: "ScheduledRun", Namespace: schedule.Agent.Namespace, Name: schedule.Id,
+	}); err != nil {
+		return serviceerrors.NewPermissionDenied("Not authorized to schedule Agent", err)
+	}
 	if err := s.authorizer.Check(ctx, principal, auth.VerbGet, auth.Resource{
 		Type: "Agent", Namespace: schedule.Agent.Namespace, Name: schedule.Agent.Name,
 	}); err != nil {

@@ -1,8 +1,10 @@
 package namespaceauth
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -170,6 +172,102 @@ func TestScope(t *testing.T) {
 	}
 }
 
+const viewerPolicy = `
+adminGroups: ["/platform/owners"]
+namespaces:
+  team-a:
+    change: ["/projects/team-a/roles/owner", "/projects/team-a/roles/editor"]
+    use: ["/projects/team-a/roles/viewer"]
+  team-b: ["/projects/team-b/roles/owner"]
+`
+
+// Every type that a service checks, so that a viewer's rights are the ones listed
+// here and no more.
+func TestViewerMayUseAgentsAndNothingElse(t *testing.T) {
+	const session = "0190"
+	named := func(kind string) auth.Resource { return auth.Resource{Type: kind, Namespace: "team-a", Name: "x"} }
+	verbs := []auth.Verb{auth.VerbGet, auth.VerbList, auth.VerbCreate, auth.VerbUpdate, auth.VerbDelete, "stop"}
+	reading := []auth.Verb{auth.VerbGet, auth.VerbList}
+	talking := []auth.Verb{auth.VerbGet, auth.VerbList, auth.VerbCreate, auth.VerbUpdate}
+	scenarios := []struct {
+		resource auth.Resource
+		allowed  []auth.Verb
+	}{
+		{resource: named("Agent"), allowed: reading},
+		{resource: named("AgentTemplate"), allowed: reading},
+		{resource: named("Harness"), allowed: reading},
+		{resource: auth.Resource{Type: "SystemNamespaces"}, allowed: reading},
+		{resource: auth.Resource{Type: "Session"}, allowed: talking},
+		{resource: auth.Resource{Type: "Session", Name: session}, allowed: talking},
+		{resource: auth.Resource{Type: "Session", Namespace: "team-a"}, allowed: talking},
+		{resource: auth.Resource{Type: "Session", Namespace: "team-a", Name: session}, allowed: talking},
+		{resource: auth.Resource{Type: "Session", Name: session + "/shares"}},
+		{resource: auth.Resource{Type: "Session", Name: "shares/" + session}},
+		{resource: auth.Resource{Type: "Session", Namespace: "team-a", Name: session + "/shares"}},
+		{resource: auth.Resource{Type: "Session", Namespace: "team-a", Name: session + "/pushNotificationConfigs"}},
+		{resource: auth.Resource{Type: "Session", Namespace: "team-a", Name: "/pushNotificationConfigs"}},
+		{resource: auth.Resource{Type: "Session", Namespace: "team-b", Name: session}},
+		{resource: auth.Resource{Type: "Agent", Namespace: "team-b", Name: "x"}},
+		{resource: auth.Resource{Type: "SessionAllCreators"}},
+		{resource: auth.Resource{Type: "SystemSummary"}},
+		{resource: auth.Resource{Type: "Checkpoint", Name: "x"}},
+		{resource: auth.Resource{Type: "Memory", Name: "team-a/x"}},
+		{resource: auth.Resource{Type: "Sandbox", Name: "x"}},
+		{resource: auth.Resource{Type: "ScheduledRun"}},
+		{resource: named("ScheduledRun")},
+		{resource: named("ModelConfig")},
+		{resource: named("ModelProviderConfig")},
+		{resource: named("ToolServer")},
+		{resource: named("PromptTemplate")},
+		{resource: named("SandboxTemplate")},
+		{resource: named("EgressPolicy")},
+		{resource: named("WorkerPool")},
+		{resource: named("NewKindOfKagent")},
+	}
+	authorizer := newTestAuthorizer(t, viewerPolicy)
+	viewer := principal("/projects/team-a/roles/viewer")
+	for _, scenario := range scenarios {
+		for _, verb := range verbs {
+			name := fmt.Sprintf("Given a viewer of team-a, when it asks to %s %+v, assert that only using agents is allowed", verb, scenario.resource)
+			t.Run(name, func(t *testing.T) {
+				err := authorizer.Check(t.Context(), viewer, verb, scenario.resource)
+				if slices.Contains(scenario.allowed, verb) {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+				}
+			})
+		}
+	}
+}
+
+func TestViewerScope(t *testing.T) {
+	authorizer := newTestAuthorizer(t, viewerPolicy)
+	none := authorization.AuthorizationScope{Kind: authorization.ScopeNone}
+	viewer := []any{"/projects/team-a/roles/viewer"}
+	both := []any{"/projects/team-a/roles/viewer", "/projects/team-b/roles/owner"}
+	scenarios := []struct {
+		name         string
+		groups       []any
+		resourceType string
+		want         authorization.AuthorizationScope
+	}{
+		{name: "Given a viewer of team-a, when it lists Agents, assert that the scope is team-a", groups: viewer, resourceType: "Agent", want: namespaceScope("team-a")},
+		{name: "Given a viewer of team-a, when it lists namespaces, assert that the scope is team-a", groups: viewer, resourceType: "Namespace", want: namespaceScope("team-a")},
+		{name: "Given a viewer of team-a, when it lists ModelConfigs, assert that the scope is empty", groups: viewer, resourceType: "ModelConfig", want: none},
+		{name: "Given a viewer of team-a, when it lists Substrate workers, assert that the scope is empty", groups: viewer, resourceType: "SubstrateWorker", want: none},
+		{name: "Given a viewer of team-a who owns team-b, when it lists Agents, assert that the scope is both", groups: both, resourceType: "Agent", want: namespaceScope("team-a", "team-b")},
+		{name: "Given a viewer of team-a who owns team-b, when it lists ModelConfigs, assert that the scope is team-b", groups: both, resourceType: "ModelConfig", want: namespaceScope("team-b")},
+	}
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			got, err := authorizer.Scope(t.Context(), principal(scenario.groups...), auth.VerbList, scenario.resourceType)
+			require.NoError(t, err)
+			require.Equal(t, scenario.want, got)
+		})
+	}
+}
+
 func TestPolicyReload(t *testing.T) {
 	owner := principal("/projects/team-c/roles/owner")
 	agent := auth.Resource{Type: "Agent", Namespace: "team-c", Name: "a"}
@@ -229,6 +327,8 @@ func TestNewAuthorizerRejectsInvalidPolicies(t *testing.T) {
 		{name: "Given an unknown field, when the policy is read, assert that it is rejected", policy: "adminGroup: [x]\n"},
 		{name: "Given an empty group, when the policy is read, assert that it is rejected", policy: "namespaces: {team-a: [\"\"]}\n"},
 		{name: "Given an invalid namespace, when the policy is read, assert that it is rejected", policy: "namespaces: {Team_A: [x]}\n"},
+		{name: "Given an unknown list of a namespace, when the policy is read, assert that it is rejected", policy: "namespaces: {team-a: {view: [x]}}\n"},
+		{name: "Given an empty group that may use agents, when the policy is read, assert that it is rejected", policy: "namespaces: {team-a: {use: [\"\"]}}\n"},
 	}
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -338,6 +438,16 @@ func TestAdd(t *testing.T) {
 	scope, err := authorizer.Scope(t.Context(), principal("/projects/team-c/roles/owner"), auth.VerbGet, "Agent")
 	require.NoError(t, err)
 	require.Equal(t, namespaceScope("team-c"), scope)
+
+	replacePolicy(t, path, `namespaces: {team-c: {change: ["/projects/team-c/roles/owner"], use: ["/projects/team-c/roles/viewer"]}, team-a: {use: ["/projects/team-a/roles/viewer"]}}`)
+	reads := func(group, namespace string) bool {
+		return authorizer.Check(t.Context(), principal(group), auth.VerbGet, auth.Resource{Type: "Agent", Namespace: namespace, Name: "a"}) == nil
+	}
+	for _, team := range []string{"team-a", "team-c"} {
+		require.True(t, allowed("/projects/"+team+"/roles/owner", team))
+		require.True(t, reads("/projects/"+team+"/roles/viewer", team))
+		require.False(t, allowed("/projects/"+team+"/roles/viewer", team))
+	}
 
 	replacePolicy(t, path, "namespaces: {}")
 	require.False(t, allowed("/projects/team-c/roles/owner", "team-c"))

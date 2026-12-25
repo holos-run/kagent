@@ -29,6 +29,9 @@ func (s *InteractionService) CreateTaskPushConfig(ctx context.Context, agent typ
 	if err != nil {
 		return nil, err
 	}
+	if err := s.sessions.authorizePushConfig(ctx, agent.Namespace, session.Id); err != nil {
+		return nil, interactionError(ctx, err)
+	}
 	if config.ID == "" {
 		// Give this explicit Create a stable public ID before it reaches the store.
 		config.ID = uuid.NewString()

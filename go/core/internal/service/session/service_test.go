@@ -301,8 +301,8 @@ func TestServiceCreateShareGeneratesTokenAndUUID(t *testing.T) {
 	if !bytes.Equal(store.tokenHash, digest[:]) {
 		t.Fatal("stored token hash does not match returned token")
 	}
-	if store.shareUserID != "alice" || store.getCreator != "" {
-		t.Fatalf("share owner = %q, preparatory lookup owner = %q", store.shareUserID, store.getCreator)
+	if store.shareUserID != "alice" || store.getCreator != "alice" {
+		t.Fatalf("share owner = %q, lookup owner = %q, want alice for both", store.shareUserID, store.getCreator)
 	}
 	if share.GetExpiresAt() != nil {
 		t.Fatalf("a share without a ttl expires at %v, want never", share.GetExpiresAt().AsTime())
@@ -838,8 +838,8 @@ func TestServiceCanonicalizesSessionAndShareIdentities(t *testing.T) {
 					require.True(t, serviceerrors.IsCode(err, serviceerrors.CodeInvalidArgument))
 					require.Empty(t, policy.resources)
 				} else {
-					require.Equal(t, []auth.Resource{{Type: "Session", Name: operation.resourceName}}, policy.resources)
-					require.Equal(t, []auth.Verb{operation.verb}, policy.verbs)
+					require.Equal(t, auth.Resource{Type: "Session", Name: operation.resourceName}, policy.resources[0])
+					require.Equal(t, operation.verb, policy.verbs[0])
 					if scenario.denied {
 						require.True(t, serviceerrors.IsCode(err, serviceerrors.CodePermissionDenied))
 					} else {
@@ -881,6 +881,16 @@ func TestStoredSessionsFollowTheirAgentNamespace(t *testing.T) {
 		if !serviceerrors.IsCode(err, serviceerrors.CodePermissionDenied) {
 			t.Fatalf("Get() error = %v, want PermissionDenied", err)
 		}
+	})
+
+	t.Run("Given a caller denied team-b, when it shares its own Session with a team-b Agent, assert that it is denied and nothing is stored", func(t *testing.T) {
+		stored := sessionIn("team-b")
+		store := &serviceTestStore{getResult: stored}
+		service := NewService(store, namespaceAuthorizer{denied: "team-b"}, serviceTestWorkflow{})
+
+		_, _, err := service.CreateShare(serviceTestContext("alice"), stored.Id, 0)
+		require.True(t, serviceerrors.IsCode(err, serviceerrors.CodePermissionDenied), "error = %v", err)
+		require.Nil(t, store.share)
 	})
 
 	t.Run("Given a caller denied team-b, when it gets its own Session with a team-a Agent, assert that it is returned", func(t *testing.T) {

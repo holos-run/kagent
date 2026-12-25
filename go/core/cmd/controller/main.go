@@ -42,7 +42,7 @@ func main() {
 	level := flag.String("log-level", "", "Override the configured logging level")
 	var access accessFlags
 	flag.StringVar(&access.policy, "authorization-config", "", "Authorization policy file that grants namespaces to groups; empty permits every action")
-	flag.StringVar(&access.namespaces, "namespaces-file", "", "File of more namespaces to watch, each with the groups that may act in it; it may change while the controller runs")
+	flag.StringVar(&access.namespaces, "namespaces-file", "", "File of more namespaces to watch, each with the groups that may change or use its agents; it may change while the controller runs")
 	flag.StringVar(&access.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose signature trusted-proxy bearer tokens must carry; empty trusts the proxy")
 	flag.StringVar(&access.oidcCAFile, "oidc-ca-file", "", "PEM bundle added to the system roots to reach the OIDC issuer")
 	flag.StringVar(&access.oidcAudience, "oidc-audience", "", "Comma-separated audiences, such as the proxy's client ID, that a verified token may carry")

@@ -209,6 +209,7 @@ func TestScheduleTargetChecksUseSessionCreateNamespace(t *testing.T) {
 					namespace = "other"
 				}
 				checks := 0
+				var scheduleNamespaces []string
 				policy := scheduleNamespacePolicy{namespace: namespace, check: func(verb auth.Verb, resource auth.Resource) {
 					if resource.Type == "Session" {
 						checks++
@@ -216,7 +217,7 @@ func TestScheduleTargetChecksUseSessionCreateNamespace(t *testing.T) {
 						require.Equal(t, auth.Resource{Type: "Session", Namespace: target.Namespace}, resource)
 					}
 					if resource.Type == "ScheduledRun" {
-						require.Empty(t, resource.Namespace, "schedule category remains unscoped")
+						scheduleNamespaces = append(scheduleNamespaces, resource.Namespace)
 					}
 				}}
 				ctx := auth.AuthSessionTo(t.Context(), session{})
@@ -245,6 +246,7 @@ func TestScheduleTargetChecksUseSessionCreateNamespace(t *testing.T) {
 					}
 				}
 				require.Equal(t, 1, checks)
+				require.Equal(t, []string{"", target.Namespace}, scheduleNamespaces, "the schedule is checked by itself, and then in its Agent's namespace")
 				if !allowed {
 					require.True(t, serviceerrors.IsCode(err, serviceerrors.CodePermissionDenied))
 					require.Zero(t, store.triggers)

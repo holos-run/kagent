@@ -190,6 +190,20 @@ func (s *Service) authorizeAgentNamespace(ctx context.Context, verb auth.Verb, s
 	return err
 }
 
+// authorizePushConfig checks that a caller may have a conversation's updates sent
+// to a callback. It is apart from continuing the conversation, since the callback
+// is anybody's address. sessionID is empty for a conversation that is to be made. An
+// actor manages the callbacks of its own Session under that Session's policy.
+func (s *Service) authorizePushConfig(ctx context.Context, namespace, sessionID string) error {
+	if caller, ok := auth.AuthSessionFrom(ctx); ok && caller.Principal().RuntimeBinding != nil {
+		return nil
+	}
+	_, err := s.authorizeResource(ctx, auth.VerbCreate, auth.Resource{
+		Type: "Session", Namespace: namespace, Name: sessionID + "/pushNotificationConfigs",
+	})
+	return err
+}
+
 // Rename sets the conversation's display name. Unlike every other read on this
 // service this is a write, and it authorizes as one: a reader who may list and
 // open a conversation must not be able to retitle it.
@@ -340,6 +354,18 @@ func (s *Service) CreateShare(ctx context.Context, sessionID string, ttl time.Du
 	}
 	userID, err := s.authorize(ctx, auth.VerbCreate, sessionID+"/shares")
 	if err != nil {
+		return nil, "", err
+	}
+	session, err := s.store.GetSession(ctx, sessionID, userID)
+	if errors.Is(err, database.ErrNotFound) {
+		return nil, "", serviceerrors.NewNotFound("Session not found", err)
+	}
+	if err != nil {
+		return nil, "", serviceerrors.NewInternal("Failed to get Session", err)
+	}
+	if _, err := s.authorizeResource(ctx, auth.VerbCreate, auth.Resource{
+		Type: "Session", Namespace: session.GetAgent().GetRef().GetNamespace(), Name: sessionID + "/shares",
+	}); err != nil {
 		return nil, "", err
 	}
 	token, tokenHash, err := generateShareToken()

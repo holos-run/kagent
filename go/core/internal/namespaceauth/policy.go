@@ -1,6 +1,7 @@
 // Package namespaceauth authorizes callers by the groups their credential
-// carries. A policy file grants each namespace to a list of groups and names
-// admin groups that may act in every namespace.
+// carries. A policy file grants each namespace to the groups that may change what
+// is in it and to the groups that may only talk to its agents, and names admin
+// groups that may act in every namespace.
 package namespaceauth
 
 import (
@@ -12,6 +13,7 @@ import (
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
+	"github.com/kagent-dev/kagent/go/core/internal/namespacefile"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
 )
 
@@ -24,6 +26,9 @@ const defaultGroupsClaim = "groups"
 //	adminGroups: ["/platform/owners"]
 //	namespaces:
 //	  team-a: ["/projects/team-a/roles/owner", "/projects/team-a/roles/editor"]
+//	  team-b:
+//	    change: ["/projects/team-b/roles/owner"]
+//	    use: ["/projects/team-b/roles/viewer"]
 type policy struct {
 	// GroupsClaim names the principal claim that lists the caller's groups.
 	// Empty selects "groups".
@@ -32,7 +37,7 @@ type policy struct {
 	// that belong to no namespace.
 	AdminGroups []string `json:"adminGroups,omitempty"`
 	// Namespaces grants each namespace to the groups that may act in it.
-	Namespaces map[string][]string `json:"namespaces,omitempty"`
+	Namespaces map[string]namespacefile.Grants `json:"namespaces,omitempty"`
 }
 
 // loadPolicy reads and validates the policy file at path.
@@ -58,14 +63,14 @@ func parsePolicy(data []byte) (*policy, error) {
 	if p.GroupsClaim == "" {
 		p.GroupsClaim = defaultGroupsClaim
 	}
-	if err := validateGroups(p.AdminGroups); err != nil {
-		return nil, fmt.Errorf("adminGroups: %w", err)
+	if slices.Contains(p.AdminGroups, "") {
+		return nil, fmt.Errorf("adminGroups: group names must not be empty")
 	}
-	for namespace, groups := range p.Namespaces {
+	for namespace, grants := range p.Namespaces {
 		if problems := utilvalidation.IsDNS1123Label(namespace); len(problems) > 0 {
 			return nil, fmt.Errorf("namespace %q: %s", namespace, strings.Join(problems, "; "))
 		}
-		if err := validateGroups(groups); err != nil {
+		if err := grants.Validate(); err != nil {
 			return nil, fmt.Errorf("namespace %q: %w", namespace, err)
 		}
 	}
@@ -73,22 +78,15 @@ func parsePolicy(data []byte) (*policy, error) {
 }
 
 // with returns the policy with each of namespaces also granted to its groups.
-func (p *policy) with(namespaces map[string][]string) *policy {
+func (p *policy) with(namespaces map[string]namespacefile.Grants) *policy {
 	merged := *p
-	merged.Namespaces = make(map[string][]string, len(p.Namespaces)+len(namespaces))
-	for _, grants := range []map[string][]string{p.Namespaces, namespaces} {
-		for namespace, groups := range grants {
-			merged.Namespaces[namespace] = slices.Concat(merged.Namespaces[namespace], groups)
+	merged.Namespaces = make(map[string]namespacefile.Grants, len(p.Namespaces)+len(namespaces))
+	for _, added := range []map[string]namespacefile.Grants{p.Namespaces, namespaces} {
+		for namespace, grants := range added {
+			merged.Namespaces[namespace] = merged.Namespaces[namespace].With(grants)
 		}
 	}
 	return &merged
-}
-
-func validateGroups(groups []string) error {
-	if slices.Contains(groups, "") {
-		return fmt.Errorf("group names must not be empty")
-	}
-	return nil
 }
 
 // groups returns the groups listed in the principal's groups claim, which may
@@ -117,16 +115,18 @@ func (p *policy) isAdmin(groups []string) bool {
 	return containsAny(p.AdminGroups, groups)
 }
 
-// allows reports whether groups include a group granted the namespace.
-func (p *policy) allows(namespace string, groups []string) bool {
-	return containsAny(p.Namespaces[namespace], groups)
+// allows reports whether groups include a group granted the namespace. A group
+// that may use its agents counts only when using is true.
+func (p *policy) allows(namespace string, groups []string, using bool) bool {
+	grants := p.Namespaces[namespace]
+	return containsAny(grants.Change, groups) || using && containsAny(grants.Use, groups)
 }
 
-// namespaces returns, in sorted order, the namespaces granted to groups.
-func (p *policy) namespaces(groups []string) []string {
+// namespaces returns, in sorted order, the namespaces that allows permits.
+func (p *policy) namespaces(groups []string, using bool) []string {
 	var namespaces []string
-	for namespace, granted := range p.Namespaces {
-		if containsAny(granted, groups) {
+	for namespace := range p.Namespaces {
+		if p.allows(namespace, groups, using) {
 			namespaces = append(namespaces, namespace)
 		}
 	}

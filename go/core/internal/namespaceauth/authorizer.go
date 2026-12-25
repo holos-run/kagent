@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,13 +34,34 @@ var atespaceResources = map[string]bool{
 	"SubstrateActorTemplate": true,
 }
 
+// isUse reports whether an action is part of using an agent: reading agents, and
+// creating, reading and continuing the caller's own conversations. A group that
+// may use a namespace's agents and not change them may take these actions alone,
+// so an action that is not named here is closed to it.
+//
+// Agent, AgentTemplate and Harness are read together, since an Agent is composed
+// of the other two. A name with a slash is of something kept under a Session,
+// such as its shares, which hands the conversation to somebody else.
+func isUse(verb auth.Verb, resource auth.Resource) bool {
+	reading := verb == auth.VerbGet || verb == auth.VerbList
+	switch resource.Type {
+	case "Agent", "AgentTemplate", "Harness", "Namespace", "SystemNamespaces":
+		return reading
+	case "Session":
+		return (reading || verb == auth.VerbCreate || verb == auth.VerbUpdate) && !strings.Contains(resource.Name, "/")
+	default:
+		return false
+	}
+}
+
 // Authorizer grants each caller the namespaces its groups are granted in a
 // policy file. It reads the file again when the file changes, so a new policy
 // takes effect without a restart.
 //
-// Every verb is treated alike: a caller granted a namespace may take any action
-// in it. Admin groups may take any action anywhere. Other resources that belong
-// to no namespace, such as the Sessions of every creator, need an admin group.
+// A namespace names the groups that may take any action in it, and the groups that
+// may only use its agents (isUse). Admin groups may take any action anywhere. Other
+// resources that belong to no namespace, such as the Sessions of every creator,
+// need an admin group.
 type Authorizer struct {
 	path     string
 	interval time.Duration
@@ -90,26 +112,26 @@ func (a *Authorizer) Check(ctx context.Context, principal auth.Principal, verb a
 	}
 	p := a.current(ctx)
 	groups := p.groups(principal)
+	using := isUse(verb, resource)
 	switch {
 	case p.isAdmin(groups):
 		return nil
 	case resource.Namespace != "":
-		if p.allows(resource.Namespace, groups) {
+		if p.allows(resource.Namespace, groups, using) {
 			return nil
 		}
 		return fmt.Errorf("no group of the caller may %s %s in namespace %s", verb, resource.Type, resource.Namespace)
 	case callerResources[resource.Type]:
-		if len(p.namespaces(groups)) > 0 {
+		if len(p.namespaces(groups, using)) > 0 {
 			return nil
 		}
-		return fmt.Errorf("no group of the caller is granted a namespace")
+		return fmt.Errorf("no group of the caller may %s %s in any namespace", verb, resource.Type)
 	default:
 		return fmt.Errorf("only an admin group may %s %s", verb, resource.Type)
 	}
 }
 
-// Scope ignores the verb, since a granted namespace allows every verb.
-func (a *Authorizer) Scope(ctx context.Context, principal auth.Principal, _ auth.Verb, resourceType string) (authorization.AuthorizationScope, error) {
+func (a *Authorizer) Scope(ctx context.Context, principal auth.Principal, verb auth.Verb, resourceType string) (authorization.AuthorizationScope, error) {
 	if isControlPlane(ctx) {
 		return authorization.AuthorizationScope{Kind: authorization.ScopeAll}, nil
 	}
@@ -118,7 +140,7 @@ func (a *Authorizer) Scope(ctx context.Context, principal auth.Principal, _ auth
 	if p.isAdmin(groups) {
 		return authorization.AuthorizationScope{Kind: authorization.ScopeAll}, nil
 	}
-	namespaces := p.namespaces(groups)
+	namespaces := p.namespaces(groups, isUse(verb, auth.Resource{Type: resourceType}))
 	if len(namespaces) == 0 || atespaceResources[resourceType] {
 		return authorization.AuthorizationScope{Kind: authorization.ScopeNone}, nil
 	}

@@ -175,6 +175,7 @@ func compilationFailure(err error) *ReconciliationFailure {
 	condition, reason := kagentv1alpha3.AgentConditionResolvedRefs, "ReferenceResolutionFailed"
 	var validation *translator.ValidationError
 	var undeclared *translator.UndeclaredHarnessError
+	var sharedAddress *translator.SharedAddressError
 	var missingPool *translator.WorkerPoolNotFoundError
 	switch {
 	case errors.As(err, &undeclared):
@@ -184,6 +185,8 @@ func compilationFailure(err error) *ReconciliationFailure {
 		return &ReconciliationFailure{Condition: condition, Reason: reason, Message: err.Error(), WithdrawRevision: true}
 	case errors.Is(err, translator.ErrInvalidKind):
 		reason = "InvalidKind"
+	case errors.As(err, &sharedAddress):
+		return &ReconciliationFailure{Condition: kagentv1alpha3.AgentConditionCompatible, Reason: "ApprovalPassedBy", Message: err.Error(), WithdrawRevision: true}
 	case errors.As(err, &validation):
 		// TODO(tim): Separate structural Agent validation from resolved
 		// compatibility failures so invalid sources do not report Accepted=True

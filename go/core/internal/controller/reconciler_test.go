@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -695,6 +696,16 @@ func TestUndeclaredApprovalWithdrawsLastSuccessfulRevision(t *testing.T) {
 	harnesses.UpdateObject(declaring)
 	waitFor(t, func() bool { return states.GetKey(key).Target != nil })
 	require.False(t, states.GetKey(key).withdrawsRevision())
+}
+
+// Like an undeclared setting, a way around an approval must not be passed over by
+// Sessions on a revision from before kagent looked for it.
+func TestSharedAddressWithdrawsLastSuccessfulRevision(t *testing.T) {
+	failure := compilationFailure(fmt.Errorf("compile: %w", &translator.SharedAddressError{Problem: "one address"}))
+	require.Equal(t, kagentv1alpha3.AgentConditionCompatible, failure.Condition)
+	require.Equal(t, "ApprovalPassedBy", failure.Reason)
+	require.Contains(t, failure.Message, "one address")
+	require.True(t, failure.WithdrawRevision)
 }
 
 func reconciliationTestCard(name string) *a2apb.AgentCard {

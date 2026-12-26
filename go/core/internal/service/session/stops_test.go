@@ -167,9 +167,8 @@ func TestStopEndsARunningTurn(t *testing.T) {
 			stored, err := s.store.GetSettledSessionTask(t.Context(), s.session.Id, string(task.ID), nil)
 			require.NoError(t, err)
 			require.Equal(t, a2a.TaskStateCanceled, stored.Status.State)
-			if !obeys {
-				require.Contains(t, stored.Status.Message.Parts[0].Text(), "It sends mail.")
-			}
+			require.NotNil(t, stored.Status.Message, "the turn says why it ended")
+			require.Contains(t, stored.Status.Message.Parts[0].Text(), "It sends mail.")
 
 			ctx := s.context(t)
 			_, err = s.interactions.PrepareSend(ctx, stopTestAgent, s.send("while-stopped"))

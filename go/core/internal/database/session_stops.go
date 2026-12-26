@@ -95,9 +95,12 @@ func (c *Client) FenceStoppedSession(ctx context.Context, sessionID string) (*St
 // off. It publishes the results that the runtime saved, cancels each task that is
 // still active with reason as its last message, and retires pending suspensions,
 // so that the session takes its next message once the stop is lifted. Tasks that
-// wait for a person keep waiting. The caller has confirmed that the actor is
-// suspended or absent; snapshot is its last snapshot, or nil without one.
-func (c *Client) SettleStoppedSession(ctx context.Context, sessionID, reason string, snapshot *SessionTaskSnapshot) error {
+// wait for a person keep waiting. The tasks in cut are the ones that the caller asked
+// the runtime to cancel. One that the runtime cancelled without a word gets reason as
+// its last message too, so that its person sees why it ended. The caller has
+// confirmed that the actor is suspended or absent; snapshot is its last snapshot, or
+// nil without one.
+func (c *Client) SettleStoppedSession(ctx context.Context, sessionID, reason string, cut []string, snapshot *SessionTaskSnapshot) error {
 	err := c.withTx(ctx, func(tx pgx.Tx) error {
 		row, err := lockReadySession(ctx, tx, sessionID)
 		if err != nil {
@@ -125,8 +128,9 @@ func (c *Client) SettleStoppedSession(ctx context.Context, sessionID, reason str
 			    ARRAY(SELECT e.data FROM session_task_event e
 			      WHERE e.history_id = t.history_id AND e.task_id = t.id AND e.sequence > t.projected_sequence
 			        AND e.message_id IS NULL AND e.published ORDER BY e.sequence) AS pending
-			FROM session_task t WHERE t.history_id = $1 AND t.state IN ('TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING')
-		`, pgx.RowToStructByName[activeTask], row.HistoryID)
+			FROM session_task t WHERE t.history_id = $1 AND (t.state IN ('TASK_STATE_SUBMITTED', 'TASK_STATE_WORKING')
+			    OR t.state = 'TASK_STATE_CANCELED' AND t.id = ANY($2))
+		`, pgx.RowToStructByName[activeTask], row.HistoryID, cut)
 		if err != nil {
 			return err
 		}
@@ -135,12 +139,20 @@ func (c *Client) SettleStoppedSession(ctx context.Context, sessionID, reason str
 			if err != nil {
 				return err
 			}
+			ended := task.Status.State == a2a.TaskStateCanceled
+			if ended && task.Status.Message != nil {
+				continue
+			}
 			task.Status = a2a.TaskStatus{State: a2a.TaskStateCanceled, Timestamp: new(time.Now().UTC()),
 				Message: a2a.NewMessage(a2a.MessageRoleAgent, a2a.NewTextPart(reason))}
 			apia2a.SetTimelinePosition(task.Status.Message, *task.Status.Timestamp)
 			event := &a2a.TaskStatusUpdateEvent{TaskID: task.ID, ContextID: task.ContextID, Status: task.Status}
 			if err := storeSessionTaskEvent(ctx, tx, row, task, event, false); err != nil {
 				return err
+			}
+			if ended {
+				// Its end was published before, and this only says why.
+				continue
 			}
 			version, err := taskVersion(ctx, tx, row.HistoryID, string(task.ID))
 			if err != nil {

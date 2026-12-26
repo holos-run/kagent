@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops/agentstopstest"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	sessionsvc "github.com/kagent-dev/kagent/go/core/internal/service/session"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
@@ -357,4 +358,28 @@ type controllerHumanSession struct{}
 
 func (controllerHumanSession) Principal() auth.Principal {
 	return auth.Principal{ID: "owner", Claims: map[string]any{"control_plane": true}}
+}
+
+func TestStoppedAgentFailsADueRun(t *testing.T) {
+	cluster := agentstopstest.New(t, "team-a").Start(t)
+	cluster.Stop(t, "team-a", "assistant")
+	for _, state := range []apiv1.RuntimeState{apiv1.RuntimeState_RUNTIME_STATE_CREATING, apiv1.RuntimeState_RUNTIME_STATE_READY} {
+		execution := &apiv1.ScheduledRunExecution{Id: "execution", SessionId: "session", TaskId: "", Deadline: timestamppb.New(time.Now().Add(time.Minute))}
+		store := controllerTestStore{session: &apiv1.Session{Id: "session", State: state, Agent: &apiv1.AgentProvenance{Ref: &apiv1.ResourceReference{Namespace: "team-a", Name: "assistant"}}}}
+		cleanup := &controllerTestCleanup{}
+		// No dispatch claim is supplied: the run must not reach the gateway.
+		controller := NewController(store, cleanup, stoppedRunGateway{cleanup}, time.Second)
+		controller.ObeyStops(cluster.List)
+		require.NoError(t, controller.reconcile(t.Context(), database.LeasedScheduledRunExecution{Execution: execution}))
+		require.Equal(t, apiv1.ScheduledRunExecutionState_SCHEDULED_RUN_EXECUTION_STATE_FAILED, execution.State)
+		require.Contains(t, execution.FailureReason, "It sends mail.")
+		require.Equal(t, state == apiv1.RuntimeState_RUNTIME_STATE_CREATING, cleanup.deletes == 1)
+	}
+}
+
+// stoppedRunGateway has no task for the run.
+type stoppedRunGateway struct{ *controllerTestCleanup }
+
+func (stoppedRunGateway) ListTasks(context.Context, *a2atype.ListTasksRequest) (*a2atype.ListTasksResponse, error) {
+	return &a2atype.ListTasksResponse{}, nil
 }

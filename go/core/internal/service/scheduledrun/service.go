@@ -16,6 +16,7 @@ import (
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	schedules "github.com/kagent-dev/kagent/go/api/scheduledrun"
 	"github.com/kagent-dev/kagent/go/api/v1alpha3"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
@@ -37,6 +38,7 @@ type Service struct {
 	store      serviceStore
 	kube       client.Reader
 	authorizer auth.Authorizer
+	stops      *agentstops.List
 }
 
 type CreateRequest struct {
@@ -48,6 +50,9 @@ type CreateRequest struct {
 func NewService(store serviceStore, kube client.Reader, authorizer auth.Authorizer) *Service {
 	return &Service{store: store, kube: kube, authorizer: authorizer}
 }
+
+// ObeyStops refuses manual runs of stopped Agents. Call it before the first request.
+func (s *Service) ObeyStops(list *agentstops.List) { s.stops = list }
 
 func (s *Service) Create(ctx context.Context, request CreateRequest) (*apiv1.ScheduledRun, error) {
 	creator, err := s.authorize(ctx, auth.VerbCreate, "")
@@ -159,6 +164,10 @@ func (s *Service) Trigger(ctx context.Context, id uuid.UUID, requestID string) (
 		return nil, storeError(err)
 	}
 	if err := s.authorizeTarget(ctx, auth.VerbCreate, existing); err != nil {
+		return nil, err
+	}
+	ref := existing.GetAgent()
+	if err := agentstops.ServiceError(s.stops, ref.GetNamespace(), ref.GetName()); err != nil {
 		return nil, err
 	}
 	result, err := s.store.TriggerScheduledRun(ctx, id, creator, requestID)

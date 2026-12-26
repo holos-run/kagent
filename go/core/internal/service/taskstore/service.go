@@ -18,6 +18,7 @@ import (
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	runtimev1 "github.com/kagent-dev/kagent/go/api/gen/kagent/runtime/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/runtimeauth"
 )
@@ -37,11 +38,15 @@ type Service struct {
 	store          Store
 	quiescenceWake chan<- struct{}
 	pushWake       chan<- struct{}
+	stops          *agentstops.List
 }
 
 func NewService(store Store, quiescenceWake, pushWake chan<- struct{}) *Service {
 	return &Service{store: store, quiescenceWake: quiescenceWake, pushWake: pushWake}
 }
+
+// ObeyStops refuses new tasks of stopped Agents. Call it before the first request.
+func (s *Service) ObeyStops(list *agentstops.List) { s.stops = list }
 
 func (s *Service) session(ctx context.Context, sessionID string) (*apiv1.Session, error) {
 	session, err := runtimeauth.Session(ctx, s.store)
@@ -57,8 +62,16 @@ func (s *Service) session(ctx context.Context, sessionID string) (*apiv1.Session
 // CreateTask persists the SDK's first task snapshot. Runtime execution and
 // request serialization remain owned by the agent's SDK.
 func (s *Service) CreateTask(ctx context.Context, input *runtimev1.TaskStoreServiceCreateTaskRequest) (*runtimev1.TaskStoreServiceCreateTaskResponse, error) {
-	if _, err := s.session(ctx, input.SessionId); err != nil {
+	session, err := s.session(ctx, input.SessionId)
+	if err != nil {
 		return nil, err
+	}
+	// The runtime saves a task before it works on it, so this is the last point at
+	// which an input that raced with a stop can be refused. Updates pass, so that a
+	// runtime can still save how its cancelled turn ended.
+	ref := session.GetAgent().GetRef()
+	if err := s.stops.Check(ref.GetNamespace(), ref.GetName()); err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
 	task, err := pbconv.FromProtoTask(input.Task)
 	if err != nil {

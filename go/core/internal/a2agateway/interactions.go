@@ -22,6 +22,9 @@ import (
 // its request telemetry before the gateway closes the observation connection.
 const runtimeDrainTimeout = 2 * time.Second
 
+// stoppedSettleTimeout bounds the wait for the result of a turn that a stop cut off.
+const stoppedSettleTimeout = 10 * time.Second
+
 func (g *Gateway) cancelTask(ctx context.Context, agent types.NamespacedName, req *a2atype.CancelTaskRequest) (*a2atype.Task, error) {
 	if req == nil {
 		return nil, a2atype.ErrInvalidParams
@@ -45,6 +48,9 @@ func (g *Gateway) cancelTask(ctx context.Context, agent types.NamespacedName, re
 		if ctx.Err() == nil {
 			if recovered, recoverErr := recoverBoundary(g.interactions.GetCancelResult(ctx, agent, req.ID)); recoverErr != nil || (recovered != nil && recovered.Status.State.Terminal()) {
 				return recovered, recoverErr
+			}
+			if task, stopErr := g.stoppedResult(ctx, agent, func() (*a2atype.Task, error) { return g.interactions.GetCancelResult(ctx, agent, req.ID) }); task != nil || stopErr != nil {
+				return task, stopErr
 			}
 		}
 		return nil, err
@@ -96,6 +102,19 @@ func (g *Gateway) sendMessage(ctx context.Context, agent types.NamespacedName, r
 				if recovered, recoverErr := recoverBoundary(g.interactions.GetSendResult(ctx, agent, req.Message, task.ID, historyLength)); recovered != nil || recoverErr != nil {
 					return recovered, recoverErr
 				}
+			}
+		}
+		if ctx.Err() == nil {
+			if task, stopErr := g.stoppedResult(ctx, agent, func() (*a2atype.Task, error) {
+				task, err := g.interactions.GetTaskByMessage(ctx, agent, req.Message)
+				if err != nil {
+					return nil, err
+				}
+				return g.interactions.GetSendResult(ctx, agent, req.Message, task.ID, historyLength)
+			}); task != nil {
+				return task, nil
+			} else if stopErr != nil {
+				return nil, stopErr
 			}
 		}
 		return nil, err
@@ -273,10 +292,51 @@ func (g *Gateway) observe(ctx context.Context, agent types.NamespacedName, sessi
 				return
 			}
 		}
+		if ctx.Err() == nil {
+			_ = closeRuntime()
+			if task, err := g.stoppedResult(ctx, agent, func() (*a2atype.Task, error) {
+				if taskID == "" {
+					return nil, a2atype.ErrTaskNotFound
+				}
+				return readResult()
+			}); task != nil || err != nil {
+				yield(task, err)
+				return
+			}
+		}
 		if streamErr == nil {
 			streamErr = a2atype.NewError(a2atype.ErrInternalError, "runtime stream ended before a task boundary")
 		}
 		yield(nil, streamErr)
+	}
+}
+
+// stoppedResult explains a lost actor connection when the Agent was stopped. The
+// actor is suspended before its turn is settled, so it waits a short time for the
+// settled task. An input that the runtime never accepted gets the refusal instead.
+// Both results are nil when the Agent is not stopped.
+func (g *Gateway) stoppedResult(ctx context.Context, agent types.NamespacedName, read func() (*a2atype.Task, error)) (*a2atype.Task, error) {
+	stopped := g.interactions.StoppedError(agent)
+	if stopped == nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, stoppedSettleTimeout)
+	defer cancel()
+	timer := time.NewTicker(100 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		task, err := read()
+		if err == nil && isQuiescent(task.Status.State) {
+			return task, nil
+		}
+		if errors.Is(err, a2atype.ErrTaskNotFound) {
+			return nil, stopped
+		}
+		select {
+		case <-ctx.Done():
+			return nil, stopped
+		case <-timer.C:
+		}
 	}
 }
 

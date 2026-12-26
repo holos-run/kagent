@@ -311,6 +311,56 @@ sequenceDiagram
     Worker->>DB: record snapshot and finish idle claim
 ```
 
+## Stopped agents
+
+With `--stops-configmap=<namespace>/<name>` the controller obeys the stops of agents.
+A stop says who stopped an agent, when and why, and who can lift it. The stops are
+the ones that [`holos-run/api/stops`](https://github.com/holos-run/api/tree/main/stops)
+reads: the `holos.run/stops` annotation of each namespace, and the ConfigMap that the
+platform team keeps in Git. An entry stops one Agent, or everything in its namespace.
+The controller only reads them. Its ServiceAccount needs `list` and `watch` on
+namespaces, and `get`, `list` and `watch` on the ConfigMap.
+
+A harness does nothing for this. When a stop appears, every replica looks for the
+ready sessions of the agent, and for each:
+
+1. revokes its dispatch, so that an input the runtime has not saved is refused;
+2. asks the runtime to cancel its running task, and waits one second at most;
+3. suspends the actor, whether or not the runtime answered; and
+4. settles the session in PostgreSQL. A task that is still active becomes `CANCELED`,
+   with the text of the stop as its status message. Saved results stay, and a task that
+   waits for a person keeps waiting.
+
+The suspension ends every process of the actor, also a shell command that ignores
+the cancellation. While the stop holds, the controller looks again every five
+seconds and suspends an actor that something else woke.
+
+Until the stop is lifted, these fail with `FAILED_PRECONDITION` or the A2A
+unsupported-operation error, with the text of the stop and the reason
+`KAGENT_AGENT_STOPPED`:
+
+- a new session, a fork, and a message to a session, from a person, an app or another
+  agent, through A2A, gRPC or MCP;
+- a cancellation of a task that waits, and a subscription to one that runs, since both
+  call the actor and so wake it;
+- a manual scheduled run. A run that comes due ends as failed and does not start later.
+
+Stored tasks stay readable, and idle expiration keeps the sessions. An approval of a
+tool call is a message, so it is refused too. A subagent that is an Agent of its own is
+stopped by its own stop, and its caller gets the refusal. One that runs inside its
+parent's session stops with the parent.
+
+A send checks the stops twice, the second time after it reserved its dispatch. The
+search for work starts after the list changed. So either the search finds the
+reservation, or the second check finds the stop.
+
+When the list cannot be read, the last one holds. After a restart the controller
+waits ten seconds for the list. Then it runs without it, and refuses work with the
+reason `KAGENT_STOPS_UNKNOWN` until it has read it.
+
+A stop does not hold back the preparation of a changed Agent, which starts its golden
+actor once, or a standalone sandbox.
+
 ## Runtime boundaries
 
 - Port `8083` serves native gRPC, gRPC-Web, A2A, authenticated MCP, and health.

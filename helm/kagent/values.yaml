@@ -265,6 +265,13 @@ controller:
   # ConfigMap may be absent. It requires a list of namespaces to watch, such as
   # `rbac.namespaces`.
   namespacesConfigMap: ""
+  # -- Optional `namespace/name` of the ConfigMap whose `stops.json` key lists the
+  # agents that the platform team stopped in Git. The controller then obeys that
+  # list and the `holos.run/stops` annotation of each namespace: it ends the work of
+  # a stopped agent and refuses more until the stop is lifted. The chart creates no
+  # RBAC for it: the controller has to list and watch namespaces, and get, list and
+  # watch this ConfigMap. Without them it refuses all work of agents.
+  stopsConfigMap: ""
   # -- ServiceAccount settings for the controller pod
   serviceAccount:
     # -- Create the controller ServiceAccount. Set to false to use one managed outside the chart.

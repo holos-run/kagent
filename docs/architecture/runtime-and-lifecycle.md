@@ -328,8 +328,9 @@ ready sessions of the agent, and for each:
 2. asks the runtime to cancel its running task, and waits one second at most;
 3. suspends the actor, whether or not the runtime answered; and
 4. settles the session in PostgreSQL. A task that is still active becomes `CANCELED`,
-   with the text of the stop as its status message. Saved results stay, and a task that
-   waits for a person keeps waiting.
+   with the text of the stop as its status message, and one that the runtime canceled
+   for the stop gets the text too. Saved results stay, and a task that waits for a
+   person keeps waiting.
 
 The suspension ends every process of the actor, also a shell command that ignores
 the cancellation. While the stop holds, the controller looks again every five

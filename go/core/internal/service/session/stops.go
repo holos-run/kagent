@@ -39,7 +39,7 @@ type stopStore interface {
 	GetSessionByID(context.Context, string) (*apiv1.Session, error)
 	ListNamespaceSessions(context.Context, string) ([]database.AgentSession, error)
 	FenceStoppedSession(context.Context, string) (*database.StoppedSession, error)
-	SettleStoppedSession(context.Context, string, string, *database.SessionTaskSnapshot) error
+	SettleStoppedSession(context.Context, string, string, []string, *database.SessionTaskSnapshot) error
 }
 
 type actorLister interface {
@@ -238,7 +238,7 @@ func (w *StopWorker) stop(ctx context.Context, sessionID string) error {
 	if fenced.Settled {
 		return nil
 	}
-	return w.store.SettleStoppedSession(ctx, sessionID, stopped.Error(), snapshot)
+	return w.store.SettleStoppedSession(ctx, sessionID, stopped.Error(), fenced.ActiveTasks, snapshot)
 }
 
 // cancel asks the runtime to end its active tasks, so that a harness that can end a

@@ -17,11 +17,13 @@ func TestSettleStoppedSessionEndsOnlyRunningWork(t *testing.T) {
 		state, want a2a.TaskState
 		published   bool
 		claimed     bool
+		cut, says   bool
 	}{
-		{name: "submitted", state: a2a.TaskStateSubmitted, want: a2a.TaskStateCanceled},
-		{name: "working", state: a2a.TaskStateWorking, want: a2a.TaskStateCanceled},
+		{name: "submitted", state: a2a.TaskStateSubmitted, want: a2a.TaskStateCanceled, says: true},
+		{name: "working", state: a2a.TaskStateWorking, want: a2a.TaskStateCanceled, says: true},
 		{name: "completed before publication", state: a2a.TaskStateCompleted, want: a2a.TaskStateCompleted},
 		{name: "cancelled by the runtime", state: a2a.TaskStateCanceled, want: a2a.TaskStateCanceled, published: true},
+		{name: "cancelled by the runtime for the stop", state: a2a.TaskStateCanceled, want: a2a.TaskStateCanceled, published: true, cut: true, says: true},
 		{name: "suspension that never finished", state: a2a.TaskStateCanceled, want: a2a.TaskStateCanceled, published: true, claimed: true},
 		{name: "waits for a person", state: a2a.TaskStateInputRequired, want: a2a.TaskStateInputRequired, published: true},
 	} {
@@ -52,14 +54,20 @@ func TestSettleStoppedSessionEndsOnlyRunningWork(t *testing.T) {
 			fenced, err := client.FenceStoppedSession(ctx, session.Id)
 			require.NoError(t, err)
 			require.False(t, fenced.Settled)
+			var cut []string
+			if test.cut {
+				cut = []string{string(task.ID)}
+			}
 			snapshot := &SessionTaskSnapshot{Atespace: "team-a", URI: "s3://snapshots/stopped", Fidelity: "SNAPSHOT_FIDELITY_VOLUMES"}
-			require.NoError(t, client.SettleStoppedSession(ctx, session.Id, reason, snapshot))
+			require.NoError(t, client.SettleStoppedSession(ctx, session.Id, reason, cut, snapshot))
 			stored, err := client.GetSettledSessionTask(ctx, session.Id, string(task.ID), nil)
 			require.NoError(t, err)
 			require.Equal(t, test.want, stored.Status.State)
 			require.Equal(t, "original input", stored.History[0].ID)
-			if !test.published && test.want == a2a.TaskStateCanceled {
+			if test.says {
 				require.Equal(t, reason, stored.Status.Message.Parts[0].Text())
+			} else {
+				require.Nil(t, stored.Status.Message)
 			}
 			row, err := client.ListNamespaceSessions(ctx, session.Agent.Ref.Namespace)
 			require.NoError(t, err)
@@ -70,7 +78,7 @@ func TestSettleStoppedSessionEndsOnlyRunningWork(t *testing.T) {
 			require.True(t, fenced.Settled)
 			_, settled, err := client.GetVersionedSessionTask(ctx, session.Id, string(task.ID))
 			require.NoError(t, err)
-			require.NoError(t, client.SettleStoppedSession(ctx, session.Id, reason, snapshot), "another replica may settle it too")
+			require.NoError(t, client.SettleStoppedSession(ctx, session.Id, reason, cut, snapshot), "another replica may settle it too")
 			_, again, err := client.GetVersionedSessionTask(ctx, session.Id, string(task.ID))
 			require.NoError(t, err)
 			require.Equal(t, settled, again)

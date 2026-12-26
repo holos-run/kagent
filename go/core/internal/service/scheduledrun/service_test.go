@@ -13,6 +13,7 @@ import (
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	"github.com/kagent-dev/kagent/go/api/v1alpha3"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops/agentstopstest"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/service/scheduledrun"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
@@ -255,4 +256,19 @@ func TestScheduleTargetChecksUseSessionCreateNamespace(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTriggerRefusesAStoppedAgent(t *testing.T) {
+	cluster := agentstopstest.New(t, "team").Start(t)
+	cluster.Stop(t, "team", "assistant")
+	store := &existingScheduleStore{schedule: &apiv1.ScheduledRun{Agent: &apiv1.ResourceReference{Namespace: "team", Name: "assistant"}, Creator: "alice"}}
+	svc := scheduledrun.NewService(store, nil, authorizer{})
+	svc.ObeyStops(cluster.List)
+	ctx := auth.AuthSessionTo(t.Context(), session{})
+	_, err := svc.Trigger(ctx, uuid.New(), "manual")
+	require.True(t, serviceerrors.IsCode(err, serviceerrors.CodeFailedPrecondition))
+	require.Zero(t, store.triggers)
+	cluster.Stop(t, "team", "")
+	_, err = svc.Trigger(ctx, uuid.New(), "manual")
+	require.NoError(t, err)
 }

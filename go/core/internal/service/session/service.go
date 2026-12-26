@@ -16,6 +16,7 @@ import (
 	utilvalidation "k8s.io/apimachinery/pkg/util/validation"
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
@@ -68,6 +69,7 @@ type Service struct {
 	authorizer  auth.Authorizer
 	workflow    sessionWorkflow
 	shareMaxTTL time.Duration
+	stops       *agentstops.List
 }
 
 type Option func(*Service)
@@ -78,6 +80,11 @@ func WithShareMaxTTL(maxTTL time.Duration) Option {
 	return func(service *Service) {
 		service.shareMaxTTL = maxTTL
 	}
+}
+
+// WithStops refuses new conversations and input for each Agent that the list stops.
+func WithStops(list *agentstops.List) Option {
+	return func(service *Service) { service.stops = list }
 }
 
 func NewService(store store, authorizer auth.Authorizer, workflow sessionWorkflow, options ...Option) *Service {
@@ -108,6 +115,9 @@ func (s *Service) Create(ctx context.Context, agent *apiv1.ResourceReference, re
 		Type: "Agent", Namespace: agent.Namespace, Name: agent.Name,
 	}); err != nil {
 		return nil, serviceerrors.NewPermissionDenied("Not authorized to access target Agent", err)
+	}
+	if err := agentstops.ServiceError(s.stops, agent.Namespace, agent.Name); err != nil {
+		return nil, err
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -339,6 +349,11 @@ func (s *Service) Revert(ctx context.Context, id string) (*apiv1.Session, error)
 func (s *Service) Upgrade(ctx context.Context, id string) (*apiv1.Session, error) {
 	session, err := s.getAuthorized(ctx, id, auth.VerbUpdate)
 	if err != nil {
+		return nil, err
+	}
+	// An upgrade starts the new runtime once.
+	ref := session.GetAgent().GetRef()
+	if err := agentstops.ServiceError(s.stops, ref.GetNamespace(), ref.GetName()); err != nil {
 		return nil, err
 	}
 	session, err = s.workflow.Upgrade(ctx, session)

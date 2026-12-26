@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
 	"github.com/kagent-dev/kagent/go/core/internal/substrate"
@@ -58,6 +59,7 @@ type Service struct {
 	authorizer auth.Authorizer
 	tags       tagClient
 	workflow   workflow
+	stops      *agentstops.List
 }
 
 type ListRequest struct {
@@ -74,6 +76,9 @@ type ListResult struct {
 func NewService(store store, authorizer auth.Authorizer, tags tagClient, workflow workflow) *Service {
 	return &Service{store: store, authorizer: authorizer, tags: tags, workflow: workflow}
 }
+
+// ObeyStops refuses forks of stopped Agents. Call it before the first request.
+func (s *Service) ObeyStops(list *agentstops.List) { s.stops = list }
 
 func (s *Service) Create(ctx context.Context, sessionID, requestID, expectedHeadTaskID string) (*apiv1.Checkpoint, error) {
 	sessionID, err := validateCreate(sessionID, requestID)
@@ -348,6 +353,9 @@ func (s *Service) Fork(ctx context.Context, checkpointID, requestID string) (*ap
 	}
 	if err := s.authorizer.Check(ctx, authSession.Principal(), auth.VerbGet, auth.Resource{Type: "Agent", Namespace: agent.Namespace, Name: agent.Name}); err != nil {
 		return nil, serviceerrors.NewPermissionDenied("Not authorized to access target Agent", err)
+	}
+	if err := agentstops.ServiceError(s.stops, agent.Namespace, agent.Name); err != nil {
+		return nil, err
 	}
 	snapshot, tagUID := source.Snapshot, source.TagUID
 	if snapshot.Fidelity != "SNAPSHOT_FIDELITY_VOLUMES" {

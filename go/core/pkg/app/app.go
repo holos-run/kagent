@@ -17,6 +17,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,8 +35,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	typedauth "k8s.io/client-go/kubernetes/typed/authentication/v1"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -48,6 +51,7 @@ import (
 	configv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/config/v1"
 	kagentv1alpha3 "github.com/kagent-dev/kagent/go/api/v1alpha3"
 	"github.com/kagent-dev/kagent/go/core/internal/a2agateway"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/controller"
 	remotemcpcontroller "github.com/kagent-dev/kagent/go/core/internal/controller/remotemcpserver"
 	scheduledruncontroller "github.com/kagent-dev/kagent/go/core/internal/controller/scheduledrun"
@@ -102,6 +106,10 @@ type Options struct {
 	// which it follows while it runs. It needs kubernetes.watchNamespaces, since
 	// a controller that watches every namespace has none to add.
 	NamespacesFile string
+	// StopsConfigMap is the namespace/name of the ConfigMap that holds the stops of
+	// agents that the platform team keeps in Git. With it the controller obeys that
+	// list and the stops on each namespace, and takes no work for a stopped Agent.
+	StopsConfigMap string
 	// SetupWithManager registers additional controllers and scheme types on
 	// core's manager. It runs after the manager exists and before it starts, so
 	// a scheme added here is in place before any cache is built. Returning an
@@ -411,8 +419,13 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 	memory := memoryservice.NewService(store, authorizer)
 	quiescenceWake := make(chan struct{}, 1)
 	pushWake := make(chan struct{}, 1)
+	stopList, err := openStops(ctx, kubeConfig, opts.StopsConfigMap)
+	if err != nil {
+		return err
+	}
 	sessionWorkflow := sessionsvc.NewActorWorkflow(store, actors, quiescenceWake, pushWake, quiescenceInterval, otel.GetMeterProvider())
 	runtimeTasks := taskstore.NewService(store, quiescenceWake, pushWake, cfg.GetSessions().GetIncrementalArtifactSaves())
+	runtimeTasks.ObeyStops(stopList)
 	if err := manager.Add(sessionWorkflow); err != nil {
 		return fmt.Errorf("register idle session worker: %w", err)
 	}
@@ -420,6 +433,7 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 	if err != nil {
 		return err
 	}
+	expiration.ObeyStops(stopList)
 	if err := manager.Add(expiration); err != nil {
 		return fmt.Errorf("register session expiration worker: %w", err)
 	}
@@ -433,14 +447,20 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 		}
 	}
 	shareMaxTTL := cfg.GetSessions().GetShareMaxTtl().AsDuration()
-	sessions := sessionsvc.NewService(store, authorizer, sessionWorkflow, sessionsvc.WithShareMaxTTL(shareMaxTTL))
+	sessions := sessionsvc.NewService(store, authorizer, sessionWorkflow, sessionsvc.WithShareMaxTTL(shareMaxTTL), sessionsvc.WithStops(stopList))
 	checkpoints := checkpoint.NewService(store, authorizer, actors, sessionWorkflow)
+	checkpoints.ObeyStops(stopList)
 	gatewayDialer, err := a2agateway.NewRuntimeDialer(
 		cfg.GetSubstrate(),
 		authenticator,
 	)
 	if err != nil {
 		return err
+	}
+	if stopList != nil {
+		if err := manager.Add(sessionsvc.NewStopWorker(store, sessionWorkflow, actors, gatewayDialer, stopList)); err != nil {
+			return fmt.Errorf("register the worker for stopped agents: %w", err)
+		}
 	}
 	agents := kubecrud.NewService(manager.GetClient(), authorizer, &kagentv1alpha3.Agent{}, &kagentv1alpha3.AgentList{}, "Agent")
 	interactions := sessionsvc.NewInteractionService(store, agents, sessions, sessionWorkflow, cfg.GetPush().GetAllowHttp(), cfg.GetSessions().GetAutomaticRecovery())
@@ -460,11 +480,14 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 	}
 	gateway := a2agateway.New(interactions, gatewayDialer, cfg.GetGateway().GetPublicUrl())
 	schedules := scheduledrun.NewService(store, manager.GetClient(), authorizer)
+	schedules.ObeyStops(stopList)
 	if err := manager.Add(scheduledruncontroller.NewScheduler(store, cfg.GetScheduledRuns().GetPollInterval().AsDuration())); err != nil {
 		return fmt.Errorf("add scheduled run scheduler: %w", err)
 	}
-	if err := manager.Add(scheduledruncontroller.NewController(store, sessionWorkflow,
-		gateway, cfg.GetScheduledRuns().GetExecutionInterval().AsDuration())); err != nil {
+	executions := scheduledruncontroller.NewController(store, sessionWorkflow,
+		gateway, cfg.GetScheduledRuns().GetExecutionInterval().AsDuration())
+	executions.ObeyStops(stopList)
+	if err := manager.Add(executions); err != nil {
 		return fmt.Errorf("add scheduled run controller: %w", err)
 	}
 	sandboxTemplates := kubecrud.NewService(manager.GetClient(), authorizer, &kagentv1alpha3.SandboxTemplate{}, &kagentv1alpha3.SandboxTemplateList{}, kagentv1alpha3.SandboxTemplateKind)
@@ -561,11 +584,39 @@ func Run(ctx context.Context, input *configv1.ControllerConfig, opts Options) er
 		return err
 	}
 
+	// Read the list before anything can start an agent. The worker that ends running
+	// work follows it already, and catches up when the manager starts.
+	if stopList != nil {
+		if err := stopList.Start(ctx, stopsReadTimeout); err != nil {
+			return err
+		}
+	}
+
 	group, ctx := errgroup.WithContext(ctx)
 	group.Go(func() error { return runtime.Start(ctx) })
 	group.Go(func() error { return manager.Start(ctx) })
 	group.Go(func() error { return server.Start(ctx) })
 	return group.Wait()
+}
+
+// stopsReadTimeout is how long startup waits for the list of stops. After it, the
+// controller serves what is stored and refuses new work until it has the list.
+const stopsReadTimeout = 10 * time.Second
+
+// openStops returns the list of stops, or nil when ref is empty.
+func openStops(ctx context.Context, kubeConfig *rest.Config, ref string) (*agentstops.List, error) {
+	if ref == "" {
+		return nil, nil
+	}
+	namespace, name, ok := strings.Cut(ref, "/")
+	if !ok || namespace == "" || name == "" || strings.Contains(name, "/") {
+		return nil, fmt.Errorf("the ConfigMap of the stops must be namespace/name, not %q", ref)
+	}
+	client, err := kubernetes.NewForConfig(kubeConfig)
+	if err != nil {
+		return nil, fmt.Errorf("create the client for the stops: %w", err)
+	}
+	return agentstops.NewList(ctx, client, namespace, name), nil
 }
 
 // mergePolicies overlays a consumer's method policies onto core's defaults.

@@ -371,17 +371,23 @@ func recordQuiescenceSnapshot(ctx context.Context, tx pgx.Tx, session sessionRow
 	if stored.State != string(work.State) {
 		return nil
 	}
+	return recordTaskSnapshot(ctx, tx, session.HistoryID, work.TaskID, work.Version, snapshot)
+}
+
+// recordTaskSnapshot stores the snapshot that holds the runtime's files as they
+// were at a task's settled version. The caller holds the session lock.
+func recordTaskSnapshot(ctx context.Context, tx pgx.Tx, historyID uuid.UUID, taskID string, version int64, snapshot *SessionTaskSnapshot) error {
 	if err := execSQL(ctx, tx, `
 		UPDATE session_task SET snapshot_atespace = $3, snapshot_uri = $4,
 		    snapshot_fidelity = $5, history_sequence = $6
 		WHERE history_id = $1 AND id = $2
-	`, session.HistoryID, work.TaskID, snapshot.Atespace, snapshot.URI, snapshot.Fidelity, work.Version); err != nil {
+	`, historyID, taskID, snapshot.Atespace, snapshot.URI, snapshot.Fidelity, version); err != nil {
 		return err
 	}
 	return execSQL(ctx, tx, `
 		UPDATE session_task_event SET snapshot_atespace = $2, snapshot_uri = $3, snapshot_fidelity = $4
 		WHERE sequence = $1
-	`, work.Version, snapshot.Atespace, snapshot.URI, snapshot.Fidelity)
+	`, version, snapshot.Atespace, snapshot.URI, snapshot.Fidelity)
 }
 
 // clearSessionQuiescence drops the session request, its lease, and legacy

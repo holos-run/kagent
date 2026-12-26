@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/scheduling"
 	"github.com/kagent-dev/kagent/go/core/pkg/auth"
@@ -40,6 +41,7 @@ type Controller struct {
 	workflow     controllerWorkflow
 	gateway      a2asrv.RequestHandler
 	pollInterval time.Duration
+	stops        *agentstops.List
 }
 
 var _ manager.LeaderElectionRunnable = (*Controller)(nil)
@@ -48,6 +50,9 @@ var _ manager.Runnable = (*Controller)(nil)
 func NewController(store controllerStore, workflow controllerWorkflow, gateway a2asrv.RequestHandler, pollInterval time.Duration) *Controller {
 	return &Controller{store: store, workflow: workflow, gateway: gateway, pollInterval: pollInterval}
 }
+
+// ObeyStops fails the due runs of stopped Agents. Call it before Start.
+func (c *Controller) ObeyStops(list *agentstops.List) { c.stops = list }
 
 func (*Controller) NeedLeaderElection() bool { return false }
 
@@ -162,6 +167,21 @@ func (c *Controller) reconcile(ctx context.Context, leased database.LeasedSchedu
 		// or the deadline expires; sending again could duplicate native work.
 		return nil
 	}
+	ref := session.GetAgent().GetRef()
+	if err := c.stops.Check(ref.GetNamespace(), ref.GetName()); err != nil {
+		stopped := c.stops.Stopped(ref.GetNamespace(), ref.GetName())
+		if stopped == nil {
+			return err // The list is not read yet. Try again until the deadline.
+		}
+		// The run is over: it must not start late when the stop is lifted.
+		if session.GetState() == apiv1.RuntimeState_RUNTIME_STATE_CREATING {
+			if _, err := c.workflow.Delete(ctx, session, false); err != nil {
+				return err
+			}
+		}
+		finishExecution(execution, apiv1.ScheduledRunExecutionState_SCHEDULED_RUN_EXECUTION_STATE_FAILED, stopped.Error())
+		return nil
+	}
 	dispatchCtx, cancel := context.WithDeadline(ctx, execution.GetDeadline().AsTime())
 	defer cancel()
 	if session.GetState() == apiv1.RuntimeState_RUNTIME_STATE_CREATING {
@@ -190,6 +210,11 @@ func (c *Controller) reconcile(ctx context.Context, leased database.LeasedSchedu
 		}
 		if task, ok := event.(*a2atype.Task); ok {
 			observeTask(execution, task)
+		}
+		if err != nil && execution.GetTaskId() == "" {
+			if stopped := c.stops.Stopped(ref.GetNamespace(), ref.GetName()); stopped != nil {
+				finishExecution(execution, apiv1.ScheduledRunExecutionState_SCHEDULED_RUN_EXECUTION_STATE_FAILED, stopped.Error())
+			}
 		}
 		return err
 	}

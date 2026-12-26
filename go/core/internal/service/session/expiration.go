@@ -11,12 +11,15 @@ import (
 	"golang.org/x/sync/errgroup"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
+	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/pkg/logging"
 )
 
 type expirationStore interface {
 	ListIdleSessions(context.Context, time.Time, string, int) ([]string, error)
+	GetSessionByID(context.Context, string) (*apiv1.Session, error)
 	BeginIdleSessionDeletion(context.Context, string, time.Time) (*database.IdleSessionDeletion, error)
 }
 
@@ -28,6 +31,7 @@ type ExpirationWorker struct {
 	idleTTL      time.Duration
 	pollInterval time.Duration
 	deleted      metric.Int64Counter
+	stops        *agentstops.List
 }
 
 var _ manager.Runnable = (*ExpirationWorker)(nil)
@@ -48,6 +52,9 @@ func NewExpirationWorker(store expirationStore, workflow *ActorWorkflow, idleTTL
 	}
 	return &ExpirationWorker{store: store, workflow: workflow, idleTTL: idleTTL, pollInterval: pollInterval, deleted: deleted}, nil
 }
+
+// ObeyStops keeps the sessions of stopped Agents. Call it before Start.
+func (e *ExpirationWorker) ObeyStops(list *agentstops.List) { e.stops = list }
 
 func (*ExpirationWorker) NeedLeaderElection() bool { return true }
 
@@ -97,6 +104,17 @@ func (e *ExpirationWorker) Start(ctx context.Context) error {
 func (e *ExpirationWorker) expire(ctx context.Context, id string, before time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, database.RuntimeOperationTimeout)
 	defer cancel()
+	if e.stops != nil {
+		session, err := e.store.GetSessionByID(ctx, id)
+		if err != nil && !errors.Is(err, database.ErrNotFound) {
+			return err
+		}
+		// A stop keeps the conversations of its Agent, however long it holds.
+		ref := session.GetAgent().GetRef()
+		if e.stops.Check(ref.GetNamespace(), ref.GetName()) != nil {
+			return nil
+		}
+	}
 	deletion, err := e.store.BeginIdleSessionDeletion(ctx, id, before)
 	if err != nil {
 		return err

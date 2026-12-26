@@ -418,6 +418,11 @@ controller follows it without a restart, and the chart creates no RBAC in those
 namespaces. See
 [namespaces added while the controller runs](../docs/architecture/group-namespace-authorization.md#namespaces-added-while-the-controller-runs).
 
+`controller.stopsConfigMap` names a ConfigMap, as `namespace/name`, that lists the
+agents that are stopped. The controller then ends their work and refuses more. The
+chart creates no RBAC for it. See
+[stopped agents](../docs/architecture/runtime-and-lifecycle.md#stopped-agents).
+
 ## Upgrading
 
 When upgrading, make sure to upgrade both charts:

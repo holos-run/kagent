@@ -184,6 +184,9 @@ spec:
             {{- if $namespacesConfigMap }}
             - --namespaces-file=/etc/kagent/namespaces/namespaces.yaml
             {{- end }}
+            {{- with .Values.controller.stopsConfigMap }}
+            - --stops-configmap={{ . }}
+            {{- end }}
             {{- with $oidcIssuer }}
             - --oidc-issuer={{ . }}
             - --oidc-audience={{ join "," $oidcAudiences }}

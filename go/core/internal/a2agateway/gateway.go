@@ -28,6 +28,7 @@ type interactionService interface {
 	GetSendResult(context.Context, types.NamespacedName, *a2a.Message, a2a.TaskID, *int) (*a2a.Task, error)
 	GetCancelResult(context.Context, types.NamespacedName, a2a.TaskID) (*a2a.Task, error)
 	GetSettledTask(context.Context, types.NamespacedName, string, a2a.TaskID, *int) (*a2a.Task, error)
+	StoppedError(types.NamespacedName) error
 	GetAgentCard(context.Context, types.NamespacedName) (*a2a.AgentCard, error)
 	CreateTaskPushConfig(context.Context, types.NamespacedName, *a2a.PushConfig) (*a2a.PushConfig, error)
 	GetTaskPushConfig(context.Context, types.NamespacedName, *a2a.GetTaskPushConfigRequest) (*a2a.PushConfig, error)

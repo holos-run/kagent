@@ -17,6 +17,7 @@ import (
 	apia2a "github.com/kagent-dev/kagent/go/api/a2a"
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
 	"github.com/kagent-dev/kagent/go/api/v1alpha3"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/scheduling"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
@@ -156,6 +157,15 @@ func (s *InteractionService) PrepareSend(ctx context.Context, agent types.Namesp
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkStopped(agent); err != nil {
+		// A retry of an input that was accepted before the stop still gets its task.
+		if initialID != "" {
+			if task, readErr := s.store.GetSessionTaskByMessage(ctx, session.Id, "", initialID); readErr == nil {
+				return &PreparedSend{Session: session, AcceptedTask: shapeTask(task, sendHistoryLength(req), true)}, nil
+			}
+		}
+		return nil, err
+	}
 	if pushConfig != nil {
 		if pushConfig.ID == "" {
 			pushConfig.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("a2a/push/"+session.Id+"/"+req.Message.ID)).String()
@@ -169,17 +179,21 @@ func (s *InteractionService) PrepareSend(ctx context.Context, agent types.Namesp
 	}
 	id, err := s.reserveDispatch(ctx, session.Id, initialID)
 	if errors.Is(err, database.ErrMessageAccepted) {
-		var historyLength *int
-		if req.Config != nil {
-			historyLength = req.Config.HistoryLength
-		}
-		task, err := s.acceptedTask(ctx, session.Id, initialID, historyLength)
+		task, err := s.acceptedTask(ctx, session.Id, initialID, sendHistoryLength(req))
 		if err != nil {
 			return nil, err
 		}
 		return &PreparedSend{Session: session, AcceptedTask: task}, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	// A stop may have come since the first check. Its worker looks for reservations
+	// after the list changed, so either it finds this one or this check finds the stop.
+	if err := s.checkStopped(agent); err != nil {
+		if _, revokeErr := s.store.RevokeSessionDispatch(context.WithoutCancel(ctx), session.Id, id, req.Message.ID); revokeErr != nil {
+			logging.FromContext(ctx).ErrorContext(ctx, "release the dispatch of a stopped agent", "session_id", session.Id, "error", revokeErr)
+		}
 		return nil, err
 	}
 	apia2a.SetTimelinePosition(req.Message, time.Now().UTC())
@@ -213,7 +227,54 @@ func (s *InteractionService) prepareTask(ctx context.Context, agent types.Namesp
 	if err != nil {
 		return nil, nil, interactionStoreError(ctx, err)
 	}
+	// Only a stored result answers for a stopped Agent: anything else calls the
+	// actor, which would wake it.
+	if !task.Status.State.Terminal() && (verb != auth.VerbGet || !waitsForPerson(task.Status.State)) {
+		if err := s.checkStopped(agent); err != nil {
+			return nil, nil, err
+		}
+	}
 	return session, task, nil
+}
+
+func waitsForPerson(state a2atype.TaskState) bool {
+	return state == a2atype.TaskStateInputRequired || state == a2atype.TaskStateAuthRequired
+}
+
+func sendHistoryLength(req *a2atype.SendMessageRequest) *int {
+	if req.Config == nil {
+		return nil
+	}
+	return req.Config.HistoryLength
+}
+
+// checkStopped refuses work for an Agent that is stopped, or that may be.
+func (s *InteractionService) checkStopped(agent types.NamespacedName) error {
+	var stopped *agentstops.Error
+	if errors.As(s.sessions.stops.Check(agent.Namespace, agent.Name), &stopped) {
+		return stoppedError(stopped)
+	}
+	return nil
+}
+
+// StoppedError returns the refusal of a stopped Agent, or nil when it is not known
+// to be stopped. The gateway uses it to say why a turn was cut off, to a caller that
+// was allowed to start or to follow it.
+func (s *InteractionService) StoppedError(agent types.NamespacedName) error {
+	if stopped := s.sessions.stops.Stopped(agent.Namespace, agent.Name); stopped != nil {
+		return stoppedError(stopped)
+	}
+	return nil
+}
+
+// stoppedError tells a caller why the Agent takes no work. The input was not accepted.
+func stoppedError(stopped *agentstops.Error) error {
+	reason := "KAGENT_AGENT_STOPPED"
+	if stopped.Unknown() {
+		reason = "KAGENT_STOPS_UNKNOWN"
+	}
+	return a2atype.NewError(a2atype.ErrUnsupportedOperation, stopped.Error()).
+		WithErrorInfoMeta(map[string]string{"reason": reason})
 }
 
 // reserveDispatch waits only before forwarding input. No runtime send is retried
@@ -569,6 +630,10 @@ func validateInteractionAgent(agent types.NamespacedName) error {
 }
 
 func interactionError(ctx context.Context, err error) error {
+	var stopped *agentstops.Error
+	if errors.As(err, &stopped) {
+		return stoppedError(stopped)
+	}
 	switch serviceerrors.CodeOf(err) {
 	case serviceerrors.CodeUnauthenticated:
 		return a2atype.ErrUnauthenticated

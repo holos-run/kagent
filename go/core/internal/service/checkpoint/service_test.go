@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	apiv1 "github.com/kagent-dev/kagent/go/api/gen/kagent/api/v1"
+	"github.com/kagent-dev/kagent/go/core/internal/agentstops/agentstopstest"
 	"github.com/kagent-dev/kagent/go/core/internal/database"
 	"github.com/kagent-dev/kagent/go/core/internal/service/serviceerrors"
 	"github.com/kagent-dev/kagent/go/core/internal/substrate"
@@ -852,4 +853,20 @@ func TestForkCanonicalizesSavedSourceIdentity(t *testing.T) {
 	require.Equal(t, policy.denied, policy.calls[len(policy.calls)-1])
 	require.Equal(t, 1, store.forkSourceReads)
 	require.Nil(t, store.forked)
+}
+
+func TestForkRefusesAStoppedAgent(t *testing.T) {
+	cluster := agentstopstest.New(t, "team-a").Start(t)
+	cluster.Stop(t, "team-a", "assistant")
+	checkpoint := &apiv1.Checkpoint{Id: "018f47a2-4efb-7c21-a848-123456789abc", SessionId: "11111111-1111-4111-8111-111111111111"}
+	tags := &testTags{getErr: errors.New("tag boundary reached")}
+	svc := NewService(&testStore{prepared: checkpoint, checkpointOwner: "alice", snapshot: &database.SessionTaskSnapshot{Fidelity: "SNAPSHOT_FIDELITY_VOLUMES"}}, testAuthorizer{}, tags, nil)
+	svc.ObeyStops(cluster.List)
+	ctx := auth.AuthSessionTo(t.Context(), testSession{userID: "alice"})
+	_, err := svc.Fork(ctx, checkpoint.Id, "request")
+	require.True(t, serviceerrors.IsCode(err, serviceerrors.CodeFailedPrecondition), "%v", err)
+	require.Contains(t, serviceerrors.MessageOf(err), "It sends mail.")
+	cluster.Stop(t, "team-a", "")
+	_, err = svc.Fork(ctx, checkpoint.Id, "request")
+	require.ErrorIs(t, err, tags.getErr)
 }

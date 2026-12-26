@@ -45,6 +45,7 @@ func main() {
 	var access accessFlags
 	flag.StringVar(&access.policy, "authorization-config", "", "Authorization policy file that grants namespaces to groups; empty permits every action")
 	flag.StringVar(&access.namespaces, "namespaces-file", "", "File of more namespaces to watch, each with the groups that may change or use its agents; it may change while the controller runs")
+	flag.StringVar(&access.stops, "stops-configmap", "", "namespace/name of the ConfigMap with the stops of agents in Git; the controller then obeys it and the stops on each namespace")
 	flag.StringVar(&access.oidcIssuer, "oidc-issuer", "", "OIDC issuer whose signature trusted-proxy bearer tokens must carry; empty trusts the proxy")
 	flag.StringVar(&access.oidcCAFile, "oidc-ca-file", "", "PEM bundle added to the system roots to reach the OIDC issuer")
 	flag.StringVar(&access.oidcAudience, "oidc-audience", "", "Comma-separated audiences, such as the proxy's client ID, that a verified token may carry")
@@ -63,6 +64,7 @@ const authorizationReloadInterval = 10 * time.Second
 type accessFlags struct {
 	policy       string
 	namespaces   string
+	stops        string
 	oidcIssuer   string
 	oidcCAFile   string
 	oidcAudience string
@@ -182,7 +184,7 @@ func run(path string, check bool, level string, access accessFlags) error {
 	}
 	// These downward-API inputs describe this pod, not runtime defaults.
 	podTelemetryDefaults(cfg, os.Getenv) //nolint:forbidigo // Private pod identity supplied by Helm.
-	options := app.Options{Authenticator: authenticator, Authorizer: authorizer, AnthropicSelfHostedSandboxes: anthropicSelfHostedSandboxesConfig, NamespacesFile: access.namespaces}
+	options := app.Options{Authenticator: authenticator, Authorizer: authorizer, AnthropicSelfHostedSandboxes: anthropicSelfHostedSandboxesConfig, NamespacesFile: access.namespaces, StopsConfigMap: access.stops}
 	if err := app.Run(ctx, cfg, options); err != nil {
 		slog.Default().ErrorContext(ctx, "controller stopped", "error", err)
 		return err
